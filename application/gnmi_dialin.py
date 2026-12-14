@@ -290,14 +290,11 @@ def to_params(node):
             if number is not None:
                 params[canonical] = number
 
-
     for path_keys, leaf, value in flatten_leaves(node):
-        # Jawne mapowanie nazw z gNMI przed aliasami.
-        canonical = GNMI_LEAF_MAP.get(norm_key(leaf))
-        if canonical is None:
-            canonical = _canonical(leaf, path_keys)
+        canonical = _canonical(leaf, path_keys)
 
-        # Liczniki przed _scalar(): dict high/low nie moze zostac odrzucony.
+        # Liczniki MUSZĄ być obsłużone przed _scalar():
+        # high/low to słownik, którego _scalar() normalnie odrzuca.
         if canonical in COUNTER_FIELDS:
             number = _counter_value(value)
             if number is not None:
@@ -310,10 +307,10 @@ def to_params(node):
 
         if canonical is None:
             low = norm_key(leaf)
-            if low in ("natportscopestart", "natstartport"):
+            if low in ("natstartport", "natportscopestart"):
                 nat_start = scalar
                 continue
-            if low in ("natportscopeend", "natendport"):
+            if low in ("natendport", "natportscopeend"):
                 nat_end = scalar
                 continue
             params.setdefault(
@@ -332,9 +329,9 @@ def to_params(node):
                 params[canonical] = str(scalar)
             continue
 
-        params[canonical] = (
-            scalar if isinstance(scalar, bool) else str(scalar)
-        )
+        params[canonical] = scalar if isinstance(scalar, bool) else str(scalar)
+
+
 
     if nat_start is not None or nat_end is not None:
         params["NAT Port Scope(Start,End)"] = "%s,%s" % (
@@ -473,33 +470,70 @@ class TelemetryStore:
                    self._interval.get(router, 300.0) * self.expire_factor)
 
     def ingest_params(self, router, params_list, source="gnmi"):
+        """Zapisuje nową próbkę; pusta próbka NIE zmienia last_ingest."""
         if not router:
             return 0
+
+        params_list = [
+            params for params in (params_list or [])
+            if isinstance(params, dict)
+        ]
+
         now = time.time()
         added = 0
+
         with self._lock:
             bucket = self._routers.setdefault(router, {})
-            for params in params_list or []:
-                if not isinstance(params, dict):
-                    continue
-                name = str(params.get("User name") or "").strip().lower()
-                ip = str(params.get("User IP address") or "").split("/")[0]
+
+            for params in params_list:
+                name = str(
+                    params.get("User name") or ""
+                ).strip().lower()
+                ip = str(
+                    params.get("User IP address") or ""
+                ).split("/")[0]
                 index = params.get("User access index")
-                key = str(index if index not in (None, "") else name + "|" + ip)
+                key = str(
+                    index if index not in (None, "")
+                    else (name + "|" + ip)
+                )
+
                 if key not in bucket:
                     added += 1
-                bucket[key] = (params, now, router)
+                    bucket[key] = (params, now, router)
+                    continue
+
+                # Aktualizacja istniejącego rekordu — bez usuwania pól,
+                # których nie ma w nowej próbce.
+                previous, _seen, _router = bucket[key]
+                merged = dict(previous)
+                merged.update(params)
+                bucket[key] = (merged, now, router)
 
             meta = self._meta.setdefault(router, {
-                "notifications": 0, "errors": 0, "last_error": None,
-                "last_ingest": None, "last_ingest_size": 0, "source": source,
+                "notifications": 0,
+                "errors": 0,
+                "last_error": None,
+                "last_ingest": None,
+                "last_ingest_size": 0,
+                "source": source,
             })
-            meta["notifications"] = int(meta.get("notifications", 0)) + 1
-            meta["last_ingest"] = now
-            meta["last_ingest_size"] = len(params_list or [])
-            meta["source"] = source
-            meta["last_error"] = None
+
+            if params_list:
+                meta["notifications"] = int(
+                    meta.get("notifications", 0)
+                ) + 1
+                meta["last_ingest"] = now
+                meta["last_ingest_size"] = len(params_list)
+                meta["source"] = source
+                meta["last_error"] = None
+            else:
+                # Ważne: NIE aktualizujemy last_ingest przy błędzie/pustej próbce.
+                meta["errors"] = int(meta.get("errors") or 0) + 1
+                meta["last_error"] = "pusta probka danych"
+
         return added
+
 
     def ingest_payload(self, router, payload, source="gnmi"):
         nodes = extract_from_gnmic(payload)

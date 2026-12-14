@@ -445,51 +445,29 @@ class PPP:
         }
 
     def _apply_realtime(self, clients):
-        """Kbps z delty licznikow (dziala dla NE8000 i accela)."""
         now = time.time()
 
         for ip, client in clients.items():
-            # RAW moze pochodzic z SSH, gNMI albo z cache.
-            backfill = getattr(client, "backfill_from_raw", None)
-            if callable(backfill):
-                try:
-                    backfill()
-                except Exception as exc:
-                    self.logger.display(
-                        "e3",
-                        "backfill %s: %s" % (ip, exc),
-                        "REALTIME",
-                    )
-
-            previous = self._prev.get(ip)
-            if previous:
-                try:
-                    client.apply_deltas(
-                        {
-                            "rx_bytes": previous[1],
-                            "tx_bytes": previous[2],
-                        },
-                        now - previous[0],
-                    )
-                except Exception as exc:
-                    self.logger.display(
-                        "e3",
-                        "delta %s: %s" % (ip, exc),
-                        "REALTIME",
-                    )
-
-            self._prev[ip] = (
-                now,
-                int(client.rx_bytes or 0),
-                int(client.tx_bytes or 0),
+            sample_time = float(
+                getattr(client, "collected_at", None) or now
             )
 
-        # Porzadki w cache delt dla sesji, ktore juz nie istnieja.
-        for ip in [
-            key for key in self._prev
-            if key not in clients
-        ]:
+            prev = self._prev.get(ip)
+            if prev:
+                client.apply_deltas(
+                    prev[1:],
+                    sample_time - prev[0],
+                )
+
+            self._prev[ip] = (
+                sample_time,
+                client.rx_bytes,
+                client.tx_bytes,
+            )
+
+        for ip in [key for key in self._prev if key not in clients]:
             self._prev.pop(ip, None)
+
 
     def pppoe_watch(self):
         self.initialize()
