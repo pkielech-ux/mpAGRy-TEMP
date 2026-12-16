@@ -660,7 +660,10 @@ class DB:
                 tmp.renounced = row[10]
 
                 blocked = self.block_check2(row[4], cache["block"])
-                tmp.started = False if blocked else (False if row[8] is False else True)
+                # MySQL zwraca FALSE jako 0, więc porównanie "is False" nie wystarcza.
+                flag = row[8]
+                inactive = flag is not None and str(flag).strip().lower() in ("0", "false")
+                tmp.started = not (blocked or inactive)
 
                 down = self._num(row[DB_BAND_DOWN])
                 up = self._num(row[DB_BAND_UP])

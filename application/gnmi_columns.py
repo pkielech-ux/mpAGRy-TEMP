@@ -51,6 +51,13 @@ QOS_PATHS = (
     "access-user-acl-qos-info/user-qos-outbound-info/sq-pir",
 )
 
+# Czy klient korzysta z przydzielonego IPv6; bez tych kolumn zwolniony prefiks
+# NDRA wygląda jak używany.
+IPV6_STATE_PATHS = (
+    "access-user-aaa-info/cpe-ipv6",
+    "access-user-aaa-info/cpe-ipv6-pd",
+)
+
 FLOW_BASES = (
     "ip4-flw-up-st-byt", "ip4-flw-dn-st-byt",
     "ip4-flw-up-st-pkt", "ip4-flw-dn-st-pkt",
@@ -287,7 +294,7 @@ def _complete_columns(cfg, address, parts, logger=None, name=""):
 
 def fetch(cfg, address, logger=None, name="", paths=None,
           with_qos=True, with_flow=True, allow_flow_group=False,
-          keep_empty=False):
+          keep_empty=False, with_ipv6_state=True):
     """Zwraca pełną tabelę jako listę rekordów zgodnych z gnmi_dialin.to_params().
 
     Błąd kolumny wymaganej odrzuca cały odczyt, aby nie publikować niepełnych danych.
@@ -297,6 +304,8 @@ def fetch(cfg, address, logger=None, name="", paths=None,
     paths = list(paths or cfg.get("columns") or CORE_PATHS)
     if with_qos:
         paths += list(QOS_PATHS)
+    if with_ipv6_state:
+        paths += [path for path in IPV6_STATE_PATHS if path not in paths]
 
     if cfg.get("preflight", True):
         preflight(cfg, address, logger, name)

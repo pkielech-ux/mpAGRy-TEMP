@@ -398,7 +398,7 @@ Czas próbki:
 
 - `gnmi.sample_interval` to przerwa **po** zakończeniu odczytu. Jeśli odczyt trwa około 450 s, a przerwa wynosi 600 s, pełny cykl trwa około 1050 s.
 - Próbka wygasa po czasie `max(2,5 x sample_interval, access_telemetry_max_age, 120 s)`.
-- `access_telemetry_max_age` ustaw powyżej długości pełnego cyklu (przykład: 1500).
+- `access_telemetry_max_age` ustaw powyżej długości pełnego cyklu (przykład: 1500). Dla próbek gNMI obowiązuje nie mniej niż 2,5 x `sample_interval`; dla migawki SSH używanej przed pierwszą próbką obowiązuje sam `access_telemetry_max_age`, więc musi być dłuższy niż pierwszy odczyt gNMI.
 
 Akcje CoA/Disconnect są wykonywane raz na dany odczyt. Kolejna akcja dla tej samej sesji wymaga nowych danych z routera. Po udanym Disconnect sesja znika z listy.
 
@@ -453,6 +453,8 @@ Tryb `columns`: aplikacja wywołuje `gnmic get` osobno dla każdej kolumny tabel
 - `columns_qos: true` dodaje limity CIR/PIR, `columns_flow: true` dodaje liczniki bajtów i pakietów.
 - Prędkości chwilowe wymagają kolumn `ip4-acct-up-flw`, `ip4-acct-dn-flw`, `ip6-acct-up-flw`, `ip6-acct-dn-flw` z `access-user-aaa-info` (są w przykładowym configu).
 - Liczniki są czytane osobnymi zapytaniami (16 kolumn). Odczyt całej grupy `access-user-flow-statistic-info` mocno obciąża router, więc trzeba go włączyć jawnie (`columns_flow_group: true`, także per router w `gnmi.routers.<NAZWA>`). Słowa `-hi` i `-lo` są wtedy czytane w różnych chwilach, więc przy przepełnieniu młodszego słowa licznik może jednorazowo skoczyć o 4 GB.
+- Kolumny `cpe-ipv6` i `cpe-ipv6-pd` mówią, czy klient korzysta z przydzielonego IPv6 (`columns_ipv6_state`, domyślnie true). Ich brak nie odrzuca odczytu.
+- Zwolniony prefiks (SSH: `Released`; gNMI: PD z maską `/0` albo `cpe-ipv6` = `no`) nie jest traktowany jako adresacja klienta. Nie powoduje rozłączenia, także gdy różni się od bazy.
 - Router potrafi zwrócić tylko część kolumny bez błędu. Kolumna z liczbą wpisów poniżej `columns_min_ratio` (0,95) największej kolumny jest czytana ponownie (`columns_retries`, domyślnie 1).
 - Błąd lub niepełna kolumna wymagana (login, adres IP, identyfikator sesji, typ dostępu, QoS, liczniki) odrzuca cały odczyt. Do następnego udanego odczytu zostają poprzednie dane.
 
@@ -742,6 +744,7 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `encoding` | json | kodowanie |
 | `mode` | columns | columns (cykliczny `get` po kolumnach) lub subskrypcja |
 | `sample_interval` | 300s | przerwa między odczytami |
+| `columns_ipv6_state` | true | odczyt `cpe-ipv6` i `cpe-ipv6-pd` |
 | `columns_flow_group` | false | odczyt liczników jedną grupą |
 | `columns_min_ratio`, `columns_retries` | 0.95, 1 | kontrola kompletności kolumn |
 | `columns`, `columns_qos`, `columns_flow` | lista wbudowana, true, true | zakres odczytu |
@@ -787,7 +790,19 @@ Proxy `/grafana` (wbudowane w API): `enabled`, `public_path`, `upstream`, `upstr
 curl -s -H "X-API-Key: $KEY" $URL/diff | jq '.ignored_stats, .ignored[:10]'
 ```
 
-### 11.2 Przydatne polecenia
+### 11.2 Oznaczenia w web
+
+| Oznaczenie | Znaczenie |
+|---|---|
+| czerwony wiersz, `BLOKADA` | blokada w bazie, router ma prędkość blokady |
+| czerwony wiersz, `BLOKADA (router X)` | blokada w bazie, router nadal daje prędkość X |
+| żółte `64/64` | prędkość blokady na routerze, w bazie brak blokady |
+| niebieskie `IPv6 nieużywany`, `IPv6 PD nieużywany` | baza ma prefiks, klient go nie używa (akceptowane) |
+| czerwone `IPv6 inny niż w bazie` | klient używa innego prefiksu niż w bazie |
+
+Profile blokady: `pppoe.block_profiles` (domyślnie 64/64 i 32/32). Oznaczenia są na liście sesji (w konsoli shell w kolumnie `uwagi`), w karcie klienta i w statystykach (Top 10, tabela zablokowanych).
+
+### 11.3 Przydatne polecenia
 
 ```bash
 # status bez API

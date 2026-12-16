@@ -630,7 +630,13 @@ class Router:
             )
             return None
 
+        # Ta sama granica, po której magazyn gNMI wygasza sesje (min. 2,5 x
+        # sample_interval). Krótsza wymuszałaby pełny odczyt SSH w trakcie
+        # normalnego cyklu gNMI na dużym routerze.
+        expire_after = getattr(store, "expire_after", None)
         max_age = self.access_telemetry_max_age
+        if callable(expire_after):
+            max_age = max(max_age, expire_after(self.name))
         if age is not None and age > max_age:
             self.logger.display(
                 "e3", "gNMI: brak/stare dane (age=%ss > %ss)"
@@ -862,8 +868,9 @@ class Router:
         last = getattr(self, "_ssh_snapshot", None)
         if last and time.time() - last[1] < self.access_telemetry_max_age:
             self.logger.display(
-                "2v", "gNMI: brak próbki, używany odczyt SSH (wiek %.0fs)"
-                % (time.time() - last[1]), self.name,
+                "2v", "gNMI: brak aktualnej próbki, używana migawka SSH "
+                "(wiek %.0fs, ważna do %.0fs)"
+                % (time.time() - last[1], self.access_telemetry_max_age), self.name,
             )
             self._data_started = last[0]
             return last[2]
@@ -972,10 +979,7 @@ class Router:
             tmp.router_mode = self.mode
             tmp.src = self.name
 
-            ip6 = _clean(params.get("User IPv6 NDRA Prefix"))
-            ip6_dp = _clean(params.get("User IPv6 PD Prefix"))
-            tmp.pppoe_ip6 = ip6_network(ip6) if ip6 else None
-            tmp.pppoe_ip6_dp = ip6_network(ip6_dp) if ip6_dp else None
+            tmp.set_router_ipv6(params, ip6_network)
 
             mac = (
                 params.get("Calling-station-id")

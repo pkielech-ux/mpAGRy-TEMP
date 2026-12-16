@@ -510,10 +510,7 @@ def _client_from_params(params, ip, client_cls, ip6_network, router_name, src,
             except Exception:
                 pass
 
-    ip6 = _clean(params.get("User IPv6 NDRA Prefix"))
-    ip6_dp = _clean(params.get("User IPv6 PD Prefix"))
-    tmp.pppoe_ip6 = ip6_network(ip6.lower()) if ip6 else None
-    tmp.pppoe_ip6_dp = ip6_network(ip6_dp.lower()) if ip6_dp else None
+    tmp.set_router_ipv6(params, ip6_network)
 
     tmp.mac = normalize_mac(params.get("Calling-station-id")
                             or params.get("User MAC") or "")

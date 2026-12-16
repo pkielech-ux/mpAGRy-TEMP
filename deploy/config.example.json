@@ -146,6 +146,7 @@
     "columns_flow_group": false,
     "columns_min_ratio": 0.95,
     "columns_retries": 1,
+    "columns_ipv6_state": true,
     "columns": [
       "access-user-basic-info/access-user-name",
       "access-user-basic-info/access-ipaddress",

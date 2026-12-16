@@ -10,6 +10,17 @@ PAGE = r"""<!doctype html>
 <style>
 #bulk-progress{position:sticky;top:48px;z-index:7}
 tr.hot td{background:#0d2a17;color:#7ee787}
+tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
+.mark{display:inline-block;margin-left:6px;padding:0 6px;border-radius:999px;font-size:10px;font-weight:700;white-space:nowrap;border:1px solid}
+.mark.bad{background:#8b1e1e;border-color:#f85149;color:#fff}
+.mark.warn{border-color:#d29922;color:#d29922}
+.mark.info{border-color:#58a6ff;color:#58a6ff;font-weight:400}
+.alert{padding:8px 12px;margin:8px 0;border-radius:6px;border:1px solid;font-weight:600}
+.alert.bad{background:#3a1416;border-color:#f85149;color:#ffa198}
+.alert.warn{border-color:#d29922;color:#d29922}
+.alert.info{border-color:#58a6ff;color:#58a6ff}
+.blocked-login{color:#ff7b72;font-weight:700}
+.tname .mark{margin-left:0;align-self:flex-start;width:fit-content}
 .bulk-bar{height:18px;background:#21262d;border-radius:5px;overflow:hidden;margin:8px 0}
 .bulk-fill{height:100%;background:#238636;transition:width .3s}
 :root{--bg:#0f1115;--fg:#d7dbe0;--dim:#8b949e;--acc:#58a6ff;--ok:#3fb950;--err:#f85149;--warn:#d29922;--bd:#30363d;--panel:#161b22}
@@ -253,8 +264,20 @@ function flatten(obj,prefix){const out=[];
     else out.push([n,v===null?'':v]);}
   return out;}
 
+/* Oznaczenia sesji: blokada i różnice IPv6 między bazą a routerem */
+function isBlocked(marks){
+  return (marks||[]).some(m=>m.code==='blocked'&&m.level==='bad');
+}
+function markBadges(marks, prefix){
+  return (marks||[]).filter(m=>m.code.startsWith(prefix||''))
+    .map(m=>`<span class="mark ${esc(m.level)}" title="${esc(m.title)}">${esc(m.label)}</span>`)
+    .join('');
+}
+
 function render(data,el){
   if(!data) return;
+  (data.alerts||[]).forEach(m=>el.insertAdjacentHTML('beforeend',
+    `<div class="alert ${esc(m.level)}">${esc(m.label)} — ${esc(m.title)}</div>`));
   if(data.summary){const s=data.summary;
     el.insertAdjacentHTML('beforeend','<h3>Podsumowanie okna</h3><div class="kv">'+
       Object.keys(s).map(k=>`<div>${esc(k)}</div><div>${esc(s[k])}</div>`).join('')+'</div>');}
@@ -268,9 +291,10 @@ function render(data,el){
     el.insertAdjacentHTML('beforeend','<table><thead><tr>'+
       t.columns.map(c=>`<th class="${al[c]==='r'?'r':(al[c]==='c'?'c':'')}">${esc(c)}</th>`).join('')+
       '</tr></thead><tbody>'+
-          rows.map(r=>{
+          rows.map((r,n)=>{
         const hot = r.some(v=>v===true||v==='YES'||String(v).toUpperCase()==='ACTIVE');
-        return `<tr class="${hot?'hot':''}">`+
+        const marks = (t.marks||[])[n];
+        return `<tr class="${isBlocked(marks)?'blocked':(hot?'hot':'')}">`+
           r.map((v,i)=>{const a=al[t.columns[i]];
             return `<td class="${a==='r'?'r':(a==='c'?'c':'')}">${esc(v)}</td>`;}).join('')+
           '</tr>';
@@ -426,8 +450,9 @@ function shortLogin(l,n){
   return s.length<=n ? s : s.slice(0,n-1)+'…';
 }
 
-function chartTop(title, rows, cls){
-  const items=(rows||[]).map(r=>({login:String(r[0]??''), ip:String(r[1]??''),
+function chartTop(title, rows, cls, marks){
+  const items=(rows||[]).map((r,n)=>({login:String(r[0]??''), ip:String(r[1]??''),
+                                  marks:(marks||[])[n]||[],
                                   value:parseBytes(r[2])}))
     .filter(x=>x.value>0).sort((a,b)=>b.value-a.value);
   const max=items.length?items[0].value:1;
@@ -436,8 +461,8 @@ function chartTop(title, rows, cls){
   items.slice(0,10).forEach(x=>{
     const w=Math.max(1,Math.round(x.value/max*100));
     html+=`<div class="trow">
-      <div class="tname"><span class="tlogin" title="${esc(x.login)}">`+
-      `${esc(shortLogin(x.login,26))}</span><span class="tip">${esc(x.ip)}</span></div>`+
+      <div class="tname"><span class="tlogin ${isBlocked(x.marks)?'blocked-login':''}" title="${esc(x.login)}">`+
+      `${esc(shortLogin(x.login,26))}</span>${markBadges(x.marks,'blocked')}<span class="tip">${esc(x.ip)}</span></div>`+
       `<div class="tbar"><i class="${cls||''}" style="width:${w}%"></i></div>`+
       `<div class="tval">${esc(fmtBytes(x.value))}</div></div>`;
   });
@@ -541,8 +566,10 @@ async function drawCharts(el, stats){
 
   const donut = chartDonut('Sesje per router',
                            routers.map(r=>[r[0], Number(r[3])||0]));
-  const cardRx = chartTop('Top 10 RX', topRx, '');
-  const cardTx = chartTop('Top 10 TX', topTx, 'p');
+  const marksOf=p=>(tables.find(t=>String(t.title||'').toLowerCase()
+                                        .startsWith(p))||{}).marks||[];
+  const cardRx = chartTop('Top 10 RX', topRx, '', marksOf('top 10 rx'));
+  const cardTx = chartTop('Top 10 TX', topTx, 'p', marksOf('top 10 tx'));
 
   el.insertAdjacentHTML('afterbegin',
     `<div class="grid2">${donut}${cardRx}${cardTx}</div>`
@@ -1118,10 +1145,19 @@ async function runShow(ev){
       const selected=checked.has(r.username)?' checked':'';
 
       html+=
-        `<tr><td class="c">`+
+        `<tr class="${isBlocked(r.marks)?'blocked':''}"><td class="c">`+
         `<input type="checkbox" class="chk" `+
         `data-login="${esc(r.username)}"${selected}></td>`+
-        SESS_COLS.map(c=>`<td>${esc(r[c[0]])}</td>`).join('')+
+        SESS_COLS.map(c=>{
+          let extra='';
+          if(c[0]==='username')
+            extra=markBadges(r.marks,'blocked');
+          else if(c[0]==='pppoe_ip6')
+            extra=markBadges(r.marks,'ipv6_unused_ndra')+markBadges(r.marks,'ipv6_mismatch_ndra');
+          else if(c[0]==='pppoe_ip6_dp')
+            extra=markBadges(r.marks,'ipv6_unused_pd')+markBadges(r.marks,'ipv6_mismatch_pd');
+          return `<td>${esc(r[c[0]])}${extra}</td>`;
+        }).join('')+
         `<td class="c">${methodButtons(r)}`+
         `<button class="icon" data-act="client" `+
         `data-ident="${esc(r.username)}" title="diagnostyka">`+

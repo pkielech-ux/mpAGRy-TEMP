@@ -53,6 +53,8 @@ FIELD_ALIASES = {
                               "ndraprefix", "ipv6prefix", "framedipv6prefix"},
     "User IPv6 PD Prefix": {"ipv6pdaddrprefix", "ipv6pdprefix", "pdprefix",
                             "delegatedipv6prefix"},
+    "CPE IPv6": {"cpeipv6"},
+    "CPE IPv6 PD": {"cpeipv6pd"},
     "User-Group": {"usrgrpname", "usergroup", "groupname"},
     "Inbound cir": {"carcir", "inboundcir", "cirin", "upcir", "inputcir"},
     "Outbound cir": {"sqcir", "outboundcir", "cirout", "downcir", "outputcir"},
@@ -809,6 +811,7 @@ class GnmiRouter(threading.Thread):
                     with_qos=bool(self.cfg.get("columns_qos", True)),
                     with_flow=bool(self.cfg.get("columns_flow", True)),
                     allow_flow_group=bool(self.cfg.get("columns_flow_group", False)),
+                    with_ipv6_state=bool(self.cfg.get("columns_ipv6_state", True)),
                 )
                 params_list = [to_params(node) for node in nodes]
                 params_list = [p for p in params_list if p.get("User name")]

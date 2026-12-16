@@ -61,7 +61,7 @@ ACTION_COLS = [
 ACTION_ALIGN = {"ms": "r"}
 SESS_COLS = [
     "login", "ip", "ip6 /64", "ip6 PD", "User-Group", "iface", "band",
-    "uptime", "router", "grupa", "tryb", "client_id", "state",
+    "uptime", "router", "grupa", "tryb", "client_id", "state", "uwagi",
 ]
 LONG_FIELDS = {"output", "raw", "steps"}
 
@@ -332,6 +332,54 @@ def _json_client(client, include_raw=False):
     return result
 
 
+IPV6_LABELS = (
+    ("ndra", "pppoe_ip6", "IPv6"),
+    ("pd", "pppoe_ip6_dp", "IPv6 PD"),
+)
+
+
+def session_marks(client, block_profiles=("64/64", "32/32")):
+    """Zwraca oznaczenia sesji: blokadę i różnice IPv6 między bazą a routerem.
+
+    Każde oznaczenie ma code, label, level ("bad", "warn" lub "info") i title.
+    """
+    db = getattr(client, "db", None) or {}
+    band = str(getattr(client, "band", None) or "")
+    limited = band in set(block_profiles)
+    marks = []
+
+    def add(code, label, level, title):
+        marks.append({"code": code, "label": label, "level": level, "title": title})
+
+    if db.get("started") is not None and not db["started"]:
+        if limited:
+            add("blocked", "BLOKADA", "bad",
+                "blokada w bazie, na routerze %s" % band)
+        else:
+            add("blocked", "BLOKADA (router %s)" % (band or "?"), "bad",
+                "blokada w bazie, ale router nie ma prędkości blokady")
+    elif limited:
+        add("blocked", band, "bad" if not db else "warn",
+            "prędkość blokady na routerze, w bazie brak blokady"
+            if db else "prędkość blokady na routerze")
+
+    released = getattr(client, "ipv6_released", None) or {}
+    for key, attr, name in IPV6_LABELS:
+        wanted = db.get(attr)
+        if not wanted:
+            continue
+        used = getattr(client, attr, None)
+        if not used:
+            reason = ("zwolniony (Released) %s" % released[key]
+                      if released.get(key) else "brak na routerze")
+            add("ipv6_unused_%s" % key, "%s nieużywany" % name, "info",
+                "w bazie %s, na routerze %s" % (wanted, reason))
+        elif used != wanted:
+            add("ipv6_mismatch_%s" % key, "%s inny niż w bazie" % name, "bad",
+                "w bazie %s, na routerze %s" % (wanted, used))
+    return marks
+
+
 class Diagnostics:
     """Buduje widoki diagnostyczne i rozłącza sesje."""
     def __init__(self, ctx, logger=None):
@@ -350,7 +398,14 @@ class Diagnostics:
         self.max_targets = int(cfg.get("max_targets", 25))
         self.action_limit = int(cfg.get("action_limit", 100))
 
+        self.block_profiles = tuple(
+            str(value) for value in (cfg.get("block_profiles") or ["64/64", "32/32"]))
+
         self.last_radacct_error = None
+
+    def _marks(self, client):
+        """Zwraca oznaczenia sesji według skonfigurowanych profili blokady."""
+        return session_marks(client, self.block_profiles)
 
     def _log(self, kind, message):
         """Zapisuje komunikat w logu."""
@@ -660,6 +715,15 @@ class Diagnostics:
             )
         ]
 
+        marks = {id(client): self._marks(client) for client in clients}
+        blocked = [
+            client for client in clients
+            if any(mark["code"] == "blocked" for mark in marks[id(client)])
+        ]
+        ipv6_unused = sum(
+            1 for client in clients
+            if any(mark["code"].startswith("ipv6_unused") for mark in marks[id(client)]))
+
         actions = self.actions(15)
         action_rows = [
             [
@@ -706,8 +770,9 @@ class Diagnostics:
                 ),
                 (
                     "zablokowani",
-                    sum(1 for client in clients if getattr(client, "started", None) is False),
+                    len(blocked),
                 ),
+                ("IPv6 w bazie, nieużywany", ipv6_unused),
                 (
                     "ruch RX / TX",
                     "%s / %s" % (_human_bytes(rx_total), _human_bytes(tx_total)),
@@ -743,7 +808,7 @@ class Diagnostics:
                     [[key, value] for key, value in buckets.items()],
                     align={"sesje": "r"},
                 ),
-                _table(
+                dict(_table(
                     "Top 10 RX",
                     ["login", "ip", "rx", "tx"],
                     [
@@ -756,8 +821,8 @@ class Diagnostics:
                         for client in top_rx
                     ],
                     align={"rx": "r", "tx": "r"},
-                ),
-                _table(
+                ), marks=[marks[id(client)] for client in top_rx]),
+                dict(_table(
                     "Top 10 TX",
                     ["login", "ip", "tx", "rx"],
                     [
@@ -770,7 +835,21 @@ class Diagnostics:
                         for client in top_tx
                     ],
                     align={"tx": "r", "rx": "r"},
-                ),
+                ), marks=[marks[id(client)] for client in top_tx]),
+                dict(_table(
+                    "Zablokowani (maks. 100)",
+                    ["login", "ip", "band", "router", "uwagi"],
+                    [
+                        [
+                            client.username,
+                            client.pppoe_ip,
+                            client.band or "-",
+                            client.router or "-",
+                            ", ".join(mark["label"] for mark in marks[id(client)]),
+                        ]
+                        for client in blocked[:100]
+                    ],
+                ), marks=[marks[id(client)] for client in blocked[:100]]),
                 _table(
                     "Prędkości (down/up)",
                     ["band", "sesje"],
@@ -835,7 +914,11 @@ class Diagnostics:
 
         limit = max(1, min(int(limit or 200), 5000)
         )
-        returned = sessions[:limit]
+        returned = []
+        for session in sessions[:limit]:
+            session = dict(session)
+            session["marks"] = self._marks(self._to_client(session))
+            returned.append(session)
         rows = [
             [
                 session.get("username"),
@@ -851,6 +934,7 @@ class Diagnostics:
                 session.get("router_mode") or "-",
                 session.get("client_id") or "-",
                 session.get("state") or "-",
+                ", ".join(mark["label"] for mark in session["marks"]) or "-",
             ]
             for session in returned
         ]
@@ -989,6 +1073,20 @@ class Diagnostics:
                 connected_at = _iso(time.time() - uptime)
 
             down, up = _band_pair(client)
+            marks = self._marks(client)
+            result.setdefault("alerts", []).extend(marks)
+            db_data = getattr(client, "db", {}) or {}
+            released = getattr(client, "ipv6_released", {}) or {}
+
+            def ipv6_text(key, attr):
+                """Opisuje prefiks używany, zwolniony i ten z bazy."""
+                text = getattr(client, attr, None) or "-"
+                if released.get(key):
+                    text = "- (zwolniony: %s)" % released[key]
+                if db_data.get(attr) and db_data[attr] != getattr(client, attr, None):
+                    text += " · w bazie: %s" % db_data[attr]
+                return text
+
             result["kv"].append(_kv("Sesja: %s" % client.username, [
                 ("login", client.username),
                 ("User-Group", getattr(client, "user_group", None) or "-"),
@@ -1020,8 +1118,8 @@ class Diagnostics:
 
             result["kv"].append(_kv("Adresy", [
                 ("IPv4", client.pppoe_ip),
-                ("IPv6 ND /64", getattr(client, "pppoe_ip6", None) or "-"),
-                ("IPv6 PD", getattr(client, "pppoe_ip6_dp", None) or "-"),
+                ("IPv6 ND /64", ipv6_text("ndra", "pppoe_ip6")),
+                ("IPv6 PD", ipv6_text("pd", "pppoe_ip6_dp")),
                 ("MAC (calling-station-id)", getattr(client, "mac", None)),
                 ("NAT444 (aktywne)", nat_active or "-"),
                 (

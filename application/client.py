@@ -299,6 +299,35 @@ def norm_prefix(value):
         return None
 
 
+def split_ipv6(value, cpe_flag=None):
+    """Rozdziela prefiks z routera na używany i zwolniony: (aktywny, zwolniony).
+
+    Zwolnienie zgłasza SSH dopiskiem "Released", a gNMI prefiksem /0 (PD)
+    albo flagą cpe-ipv6 / cpe-ipv6-pd równą "no" (wtedy NDRA ma nadal /64).
+    Zwolniony prefiks nie jest traktowany jako adresacja klienta.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None, None
+
+    released = ("released" in text.lower()
+                or str(cpe_flag).strip().lower() in ("no", "false"))
+    cleaned = clean_value(text)
+    if cleaned and cleaned.endswith("/0"):
+        cleaned = cleaned[:-2]
+        released = True
+
+    prefix = norm_prefix(cleaned)
+    return (None, prefix) if released else (prefix, None)
+
+
+# Klucz oznaczenia, pole klienta, parametr prefiksu i flaga CPE z gNMI.
+IPV6_FIELDS = (
+    ("ndra", "pppoe_ip6", "User IPv6 NDRA Prefix", "CPE IPv6"),
+    ("pd", "pppoe_ip6_dp", "User IPv6 PD Prefix", "CPE IPv6 PD"),
+)
+
+
 def iface_vlan(value):
     """Wyciąga numer VLAN z nazwy interfejsu."""
     if value is None:
@@ -548,6 +577,8 @@ class ClientPPPoE:
     pppoe_ip: str = ""
     pppoe_ip6: str | None = None
     pppoe_ip6_dp: str | None = None
+    # Prefiksy przydzielone, ale zwolnione przez klienta: {"ndra": ..., "pd": ...}.
+    ipv6_released: dict = field(default_factory=dict)
     mac: str = ""
     iface: str = ""
     user_group: str | None = None
@@ -795,11 +826,15 @@ class ClientPPPoE:
             if mac:
                 self.mac = re.sub(r"[^0-9a-f]", "", str(mac).lower())
 
-        if not self.pppoe_ip6 and values.get("User IPv6 NDRA Prefix"):
-            self.pppoe_ip6 = norm_prefix(values["User IPv6 NDRA Prefix"])
-
-        if not self.pppoe_ip6_dp and values.get("User IPv6 PD Prefix"):
-            self.pppoe_ip6_dp = norm_prefix(values["User IPv6 PD Prefix"])
+        for key, attr, param, flag in IPV6_FIELDS:
+            if getattr(self, attr) or key in self.ipv6_released:
+                continue
+            active, released = split_ipv6(
+                values.get(param) or raw.get(param), raw.get(flag))
+            if active:
+                setattr(self, attr, active)
+            elif released:
+                self.ipv6_released[key] = released
 
         # Band down/up [kbps].
         if not self.band:
@@ -870,6 +905,18 @@ class ClientPPPoE:
 
         return self
 
+    def set_router_ipv6(self, params, normalize=None):
+        """Ustawia prefiksy IPv6 z parametrów routera; zwolnione trafiają do ipv6_released."""
+        self.ipv6_released = {}
+        for key, attr, param, flag in IPV6_FIELDS:
+            active, released = split_ipv6(params.get(param), params.get(flag))
+            if active and normalize is not None:
+                active = normalize(active)
+            setattr(self, attr, active)
+            if released:
+                self.ipv6_released[key] = released
+        return self
+
     def apply_huawei_params(self, params, kbyte_bytes=KILOBYTE_BYTES):
         """Ustawia identyfikator sesji, grupę, limity czasu i prędkości z parametrów Huawei."""
         if not params:
@@ -917,7 +964,8 @@ class ClientPPPoE:
             self.description = getattr(other, "description", None)
         if not self.band:
             self.band = getattr(other, "band", None)
-        if self.started is None:
+        # Blokada z bazy obowiązuje także wtedy, gdy router nie ma jeszcze 64/64.
+        if self.started is None or getattr(other, "started", None) is False:
             self.started = getattr(other, "started", None)
 
         merged = dict(self.db or {})
@@ -928,6 +976,10 @@ class ClientPPPoE:
             value = getattr(other, key, None)
             if value is not None:
                 merged[key] = value
+
+        # Adresacja z bazy, do porównania z tym, czego klient faktycznie używa.
+        for key in ("pppoe_ip6", "pppoe_ip6_dp"):
+            merged[key] = norm_prefix(getattr(other, key, None))
 
         merged.setdefault("src", getattr(other, "src", None))
         previous_customer = (self.db or {}).get("customer")
