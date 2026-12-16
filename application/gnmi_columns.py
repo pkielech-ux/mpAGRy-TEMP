@@ -285,6 +285,31 @@ def fetch(cfg, address, logger=None, name="", paths=None,
             except ColumnError as exc:
                 errors.append("%s: %s" % (column, exc))
 
+    required = {
+        "access-user-basic-info/access-user-name",
+        "access-user-basic-info/access-ipaddress",
+        "access-user-aaa-info/acct-session-id",
+    }
+    if with_qos:
+        required.update(QOS_PATHS)
+    if with_flow:
+        if allow_flow_group:
+            required.add(FLOW_GROUP)
+        else:
+            required.update(FLOW_PATHS)
+
+    mandatory_errors = [
+        err for err in errors
+        if any(err.startswith(column + ":")
+               for column in required)
+    ]
+    if mandatory_errors:
+        raise ColumnError(
+            "niekompletny snapshot gNMI; "
+            "nie publikuję danych: %s"
+            % " | ".join(mandatory_errors[:4])
+        )
+
     nodes = []
     for index in sorted(merged):
         tree = _collapse_pairs(merged[index])

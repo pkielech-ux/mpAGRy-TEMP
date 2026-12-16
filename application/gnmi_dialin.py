@@ -630,6 +630,8 @@ class TelemetryStore:
             self._meta.pop(router, None)
 
 
+GNMI_INFLIGHT = set()
+
 STORE = TelemetryStore()
 
 
@@ -705,6 +707,7 @@ class GnmiRouter(threading.Thread):
         wait = 5.0
         while not self._stop.is_set():
             started = time.time()
+            GNMI_INFLIGHT.add(self.router)
             try:
                 nodes = gnmi_columns.fetch(
                     self.cfg, self.address, self.logger, self.router,
@@ -733,6 +736,8 @@ class GnmiRouter(threading.Thread):
                 self.last_error = str(exc)
                 wait = self._next_backoff()
                 self.log("e2", "kolumny: %s - ponowie za %.0fs" % (exc, wait))
+            finally:
+                GNMI_INFLIGHT.discard(self.router)
             self._stop.wait(wait)
 
     def run(self):

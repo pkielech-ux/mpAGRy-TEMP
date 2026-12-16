@@ -817,6 +817,14 @@ def collect_for_router(router, pppoe_cfg=None, client_cls=ClientPPPoE,
             age = store.age(router.name)
             params = store.param_list(router.name)
 
+            inflight = router.name in GNMI_INFLIGHT
+            if inflight and not params:
+                raise RuntimeError(
+                    "gNMI: odczyt w toku; uzyj poprzedniego cache")
+            if inflight:
+                return build_clients(
+                    params, client_cls, ip6_network, router.name,
+                    "gnmi", getattr(router, "raw_exclude", ()) or ())
             if params and (age is None or age <= max_age):
                 clients = build_clients(params, client_cls, ip6_network,
                                         router.name, "gnmi",
@@ -852,7 +860,9 @@ def collect_for_router(router, pppoe_cfg=None, client_cls=ClientPPPoE,
         except Exception as exc:
             info("e2", "gNMI: %s -> SSH" % exc)
         if source == "telemetry":
-            return {}
+            raise RuntimeError(
+                "gNMI/telemetria: brak aktualnych danych; "
+                "stary cache zostaje")
 
     mode = str(cfg.get("access_mode") or "interface").lower()
 
