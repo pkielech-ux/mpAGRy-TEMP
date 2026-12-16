@@ -11,6 +11,7 @@ backfill_from_raw() jest wspólna dla SSH, gNMI i danych odczytanych z cache.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -319,6 +320,18 @@ def split_ipv6(value, cpe_flag=None):
 
     prefix = norm_prefix(cleaned)
     return (None, prefix) if released else (prefix, None)
+
+
+def first_prefix(value):
+    """Zwraca pierwszy prefiks także wtedy, gdy baza oddaje listę JSON."""
+    text = str(value or "").strip()
+    if text.startswith("["):
+        try:
+            items = json.loads(text)
+        except ValueError:
+            return None
+        return items[0] if items else None
+    return value
 
 
 # Klucz oznaczenia, pole klienta, parametr prefiksu i flaga CPE z gNMI.
@@ -979,7 +992,7 @@ class ClientPPPoE:
 
         # Adresacja z bazy, do porównania z tym, czego klient faktycznie używa.
         for key in ("pppoe_ip6", "pppoe_ip6_dp"):
-            merged[key] = norm_prefix(getattr(other, key, None))
+            merged[key] = norm_prefix(first_prefix(getattr(other, key, None)))
 
         merged.setdefault("src", getattr(other, "src", None))
         previous_customer = (self.db or {}).get("customer")

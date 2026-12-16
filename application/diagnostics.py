@@ -338,37 +338,56 @@ IPV6_LABELS = (
 )
 
 
-def session_marks(client, block_profiles=("64/64", "32/32")):
-    """Zwraca oznaczenia sesji: blokadę i różnice IPv6 między bazą a routerem.
+def marks_text(marks):
+    """Łączy etykiety oznaczeń do tabeli; sam brak IPv6 widać już w kolumnie."""
+    return ", ".join(mark["label"] for mark in marks if mark["level"] != "none")
 
-    Każde oznaczenie ma code, label, level ("bad", "warn" lub "info") i title.
+
+def session_marks(client, block_profiles=("64/64", "32/32"),
+                  block_groups=("pppoe-deny",)):
+    """Zwraca oznaczenia sesji: blokadę i stan IPv6 względem bazy.
+
+    Klient jest zablokowany, gdy ma na routerze prędkość blokady, należy do grupy
+    blokad albo ma blokadę w bazie. Każde oznaczenie ma code, label, level
+    ("bad", "info" lub "none") i title.
     """
     db = getattr(client, "db", None) or {}
     band = str(getattr(client, "band", None) or "")
+    group = str(getattr(client, "user_group", None) or "").strip().lower()
     limited = band in set(block_profiles)
+    denied = group in {str(name).lower() for name in block_groups}
+    db_off = db.get("started") is not None and not db["started"]
     marks = []
 
     def add(code, label, level, title):
         marks.append({"code": code, "label": label, "level": level, "title": title})
 
-    if db.get("started") is not None and not db["started"]:
+    if limited or denied or db_off:
+        reasons = []
+        if denied:
+            reasons.append("User-Group %s" % group)
         if limited:
-            add("blocked", "BLOKADA", "bad",
-                "blokada w bazie, na routerze %s" % band)
-        else:
-            add("blocked", "BLOKADA (router %s)" % (band or "?"), "bad",
-                "blokada w bazie, ale router nie ma prędkości blokady")
-    elif limited:
-        add("blocked", band, "bad" if not db else "warn",
-            "prędkość blokady na routerze, w bazie brak blokady"
-            if db else "prędkość blokady na routerze")
+            reasons.append("na routerze %s" % band)
+        if db_off:
+            reasons.append("blokada w bazie")
+        label = "BLOKADA"
+        if not (limited or denied):
+            label = "BLOKADA (router %s)" % (band or "?")
+            reasons.append("router nie ma jeszcze prędkości blokady")
+        elif limited and db.get("band") and db["band"] not in set(block_profiles):
+            reasons.append("w bazie już %s" % db["band"])
+        add("blocked", label, "bad", ", ".join(reasons))
 
     released = getattr(client, "ipv6_released", None) or {}
     for key, attr, name in IPV6_LABELS:
         wanted = db.get(attr)
-        if not wanted:
-            continue
         used = getattr(client, attr, None)
+        if not wanted:
+            if not used:
+                title = ("zwolniony (Released) %s" % released[key]
+                         if released.get(key) else "brak na routerze i w bazie")
+                add("ipv6_none_%s" % key, "brak %s" % name, "none", title)
+            continue
         if not used:
             reason = ("zwolniony (Released) %s" % released[key]
                       if released.get(key) else "brak na routerze")
@@ -400,12 +419,14 @@ class Diagnostics:
 
         self.block_profiles = tuple(
             str(value) for value in (cfg.get("block_profiles") or ["64/64", "32/32"]))
+        self.block_groups = tuple(
+            str(value) for value in (cfg.get("block_groups") or ["pppoe-deny"]))
 
         self.last_radacct_error = None
 
     def _marks(self, client):
         """Zwraca oznaczenia sesji według skonfigurowanych profili blokady."""
-        return session_marks(client, self.block_profiles)
+        return session_marks(client, self.block_profiles, self.block_groups)
 
     def _log(self, kind, message):
         """Zapisuje komunikat w logu."""
@@ -845,7 +866,7 @@ class Diagnostics:
                             client.pppoe_ip,
                             client.band or "-",
                             client.router or "-",
-                            ", ".join(mark["label"] for mark in marks[id(client)]),
+                            marks_text(marks[id(client)]),
                         ]
                         for client in blocked[:100]
                     ],
@@ -934,7 +955,7 @@ class Diagnostics:
                 session.get("router_mode") or "-",
                 session.get("client_id") or "-",
                 session.get("state") or "-",
-                ", ".join(mark["label"] for mark in session["marks"]) or "-",
+                marks_text(session["marks"]) or "-",
             ]
             for session in returned
         ]
@@ -1074,15 +1095,18 @@ class Diagnostics:
 
             down, up = _band_pair(client)
             marks = self._marks(client)
-            result.setdefault("alerts", []).extend(marks)
+            result.setdefault("alerts", []).extend(
+                mark for mark in marks if mark["level"] != "none")
+            blocked = next(
+                (mark for mark in marks if mark["code"] == "blocked"), None)
             db_data = getattr(client, "db", {}) or {}
             released = getattr(client, "ipv6_released", {}) or {}
 
             def ipv6_text(key, attr):
                 """Opisuje prefiks używany, zwolniony i ten z bazy."""
-                text = getattr(client, attr, None) or "-"
+                text = getattr(client, attr, None) or "brak"
                 if released.get(key):
-                    text = "- (zwolniony: %s)" % released[key]
+                    text = "nieużywany (zwolniony: %s)" % released[key]
                 if db_data.get(attr) and db_data[attr] != getattr(client, attr, None):
                     text += " · w bazie: %s" % db_data[attr]
                 return text
@@ -1096,6 +1120,7 @@ class Diagnostics:
                 ("interfejs", _parent_interface(client)),
                 ("router", getattr(client, "router", None)),
                 ("stan", getattr(client, "state", None)),
+                ("blokada", "TAK - %s" % blocked["title"] if blocked else "nie"),
                 ("started", getattr(client, "started", None)),
                 ("uptime", _human_duration(uptime) if uptime is not None else "-"),
                 ("połączony od", connected_at or "-"),

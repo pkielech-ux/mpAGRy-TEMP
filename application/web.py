@@ -15,6 +15,7 @@ tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
 .mark.bad{background:#8b1e1e;border-color:#f85149;color:#fff}
 .mark.warn{border-color:#d29922;color:#d29922}
 .mark.info{border-color:#58a6ff;color:#58a6ff;font-weight:400}
+.mark.none{border-color:#30363d;color:#8b949e;font-weight:400}
 .alert{padding:8px 12px;margin:8px 0;border-radius:6px;border:1px solid;font-weight:600}
 .alert.bad{background:#3a1416;border-color:#f85149;color:#ffa198}
 .alert.warn{border-color:#d29922;color:#d29922}
@@ -1153,9 +1154,9 @@ async function runShow(ev){
           if(c[0]==='username')
             extra=markBadges(r.marks,'blocked');
           else if(c[0]==='pppoe_ip6')
-            extra=markBadges(r.marks,'ipv6_unused_ndra')+markBadges(r.marks,'ipv6_mismatch_ndra');
+            extra=markBadges(r.marks,'ipv6_none_ndra')+markBadges(r.marks,'ipv6_unused_ndra')+markBadges(r.marks,'ipv6_mismatch_ndra');
           else if(c[0]==='pppoe_ip6_dp')
-            extra=markBadges(r.marks,'ipv6_unused_pd')+markBadges(r.marks,'ipv6_mismatch_pd');
+            extra=markBadges(r.marks,'ipv6_none_pd')+markBadges(r.marks,'ipv6_unused_pd')+markBadges(r.marks,'ipv6_mismatch_pd');
           return `<td>${esc(r[c[0]])}${extra}</td>`;
         }).join('')+
         `<td class="c">${methodButtons(r)}`+

@@ -794,13 +794,13 @@ curl -s -H "X-API-Key: $KEY" $URL/diff | jq '.ignored_stats, .ignored[:10]'
 
 | Oznaczenie | Znaczenie |
 |---|---|
-| czerwony wiersz, `BLOKADA` | blokada w bazie, router ma prędkość blokady |
+| czerwony wiersz, `BLOKADA` | prędkość blokady na routerze, grupa `pppoe-deny` albo blokada w bazie |
 | czerwony wiersz, `BLOKADA (router X)` | blokada w bazie, router nadal daje prędkość X |
-| żółte `64/64` | prędkość blokady na routerze, w bazie brak blokady |
+| szare `brak IPv6`, `brak IPv6 PD` | prefiksu nie ma ani na routerze, ani w bazie |
 | niebieskie `IPv6 nieużywany`, `IPv6 PD nieużywany` | baza ma prefiks, klient go nie używa (akceptowane) |
 | czerwone `IPv6 inny niż w bazie` | klient używa innego prefiksu niż w bazie |
 
-Profile blokady: `pppoe.block_profiles` (domyślnie 64/64 i 32/32). Oznaczenia są na liście sesji (w konsoli shell w kolumnie `uwagi`), w karcie klienta i w statystykach (Top 10, tabela zablokowanych).
+Profile blokady: `pppoe.block_profiles` (domyślnie 64/64 i 32/32). Grupy blokad: `pppoe.block_groups` (domyślnie `pppoe-deny`). Oznaczenia są na liście sesji (w konsoli shell w kolumnie `uwagi`), w karcie klienta i w statystykach (Top 10, tabela zablokowanych).
 
 ### 11.3 Przydatne polecenia
 
