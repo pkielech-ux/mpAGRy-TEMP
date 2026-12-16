@@ -135,6 +135,12 @@ class Principal:
     key_id: str | None = None
     groups: tuple = ()
     login_time: float = field(default_factory=time.time)
+    # Metoda logowania, z której powstała sesja web (method ma wtedy "session").
+    origin: str = ""
+
+    def is_local_admin(self) -> bool:
+        """Sprawdza, czy to lokalne konto administratora (auth.local_users)."""
+        return self.role == "admin" and (self.origin or self.method) == "local"
 
     def allows(self, action: str) -> bool:
         """Sprawdza, czy wolno wykonać akcję."""
@@ -943,6 +949,7 @@ class SessionManager:
         if data.get("exp", 0) < time.time():
             return None
         return Principal(name=data.get("name", "?"), method="session",
+                         origin=data.get("method") or "",
                          role=data.get("role", "readonly"), team=data.get("team", "default"),
                          scopes=tuple(data.get("scopes") or ()),
                          description=data.get("description", ""), key_id=data.get("key_id"),

@@ -233,6 +233,8 @@ cd /opt/mpagr
 | `terminate` | `POST /coa`, `/disconnect`, `/diag/terminate`, `/diag/terminate/bulk`, `/diag/refresh`, `/poll`, `/refresh` |
 | `admin` | `POST /mem/{key}` |
 
+Ręczne odświeżanie (`/diag/refresh`, `/refresh`, `/poll` i przycisk „odśwież cache”) jest dostępne w sesji web tylko dla lokalnego konta z rolą `admin` (`auth.local_users`). Klucze API z zakresem `terminate` działają jak dotąd.
+
 ### 5.4 Konta lokalne awaryjne
 
 ```bash
@@ -360,7 +362,7 @@ Logowanie: konta systemowe (PAM) lub `auth.local_users`. Pasek dolny pokazuje se
 | `pppoe terminate <pole> <fraza> [router] [--ssh] [--force]` | rozłączenie |
 | `client show <ip|login> [--days N] [--raw]` | diagnostyka klienta |
 | `client history <ip|login> [--days N] [--limit N] [--active]` | historia RADIUS |
-| `client nat444 <ip> [--days N] [--active]` | NAT444: publiczne IP i porty |
+| `client nat444 <ip\|login> [--days N] [--active]` | NAT444: publiczne IP i porty |
 | `client timeline <ip|login> [--days N]` | oś czasu |
 | `actions [N]` | lista akcji |
 | `action <id>` | szczegóły akcji |
@@ -709,6 +711,8 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 
 `pppoe.diagnostics`: `nat444_days`, `timeline_days`, `timeline_fallback_days`, `history_limit`, `max_targets`, `action_limit`, `offline_log` (debug lub off).
 
+Klucze konsoli web: `sessions_limit` (50) - ile sesji pokazuje lista, `sessions_sort` (`uptime`; także `login`, `ip`, `router`, `band`, `client_id`), `sessions_direction` (`asc`; dla `uptime` oznacza od najnowszych), `stats_cache_seconds` (30) - statystyki są liczone najwyżej raz na tyle sekund, a nieco starszy wynik jest pokazywany od razu i przeliczany w tle; `0` wyłącza pamięć.
+
 ### 10.11 `radius`
 
 | Parametr | Domyslnie | Opis |
@@ -800,7 +804,11 @@ curl -s -H "X-API-Key: $KEY" $URL/diff | jq '.ignored_stats, .ignored[:10]'
 | niebieskie `IPv6 nieużywany`, `IPv6 PD nieużywany` | baza ma prefiks, klient go nie używa (akceptowane) |
 | czerwone `IPv6 inny niż w bazie` | klient używa innego prefiksu niż w bazie |
 
-Profile blokady: `pppoe.block_profiles` (domyślnie 64/64 i 32/32). Grupy blokad: `pppoe.block_groups` (domyślnie `pppoe-deny`). Oznaczenia są na liście sesji (w konsoli shell w kolumnie `uwagi`), w karcie klienta i w statystykach (Top 10, tabela zablokowanych).
+Profile blokady: `pppoe.block_profiles` (domyślnie 64/64 i 32/32). Grupy blokad: `pppoe.block_groups` (domyślnie `pppoe-deny`). Oznaczenia są na liście sesji (w konsoli shell w kolumnie `uwagi`), w karcie klienta i w statystykach (Top 10, lista „Klienci w blokadzie”). Klient bez aktywnej sesji ma w karcie czerwony pasek `OFFLINE`, a sesja bez limitu czasu (4294967295 s) pokazuje „brak limitu”.
+
+Okna czasowe `dni` obejmują wszystko, co w tym czasie trwało: sesje radacct i wpisy NAT444 nadal aktywne oraz zakończone w oknie, także rozpoczęte wcześniej. W karcie klienta, gdy sesja jest starsza niż wybrana liczba dni, radacct i NAT444 są pobierane od chwili zalogowania (minus 5 minut). Oś czasu pokazuje wybrane okno, a odcinki zachowują rzeczywisty początek. NAT444 można wyszukać po adresie IP klienta albo po loginie; przy loginie z adresu brane są tylko wpisy jego sesji.
+
+Widok `actions` filtruje akcje na OK, błędy i pominięte; pominięte są domyślnie ukryte. Liczniki w górnym pasku to ostatni cykl porównania: zmiany prędkości (CoA), rozłączenia, różnice bez akcji (`ignored`), klienci z bazy bez sesji (`missing_db`) i sesje spoza bazy (`orphaned`).
 
 ### 11.3 Przydatne polecenia
 
@@ -886,12 +894,12 @@ Auth: `X-API-Key` albo `Authorization: Bearer`, albo ciasteczko sesji (web).
 | GET | `/sessions` | read | router, login, ip, include_raw, limit |
 | GET | `/sessions/{ip}` | read | jedna sesja |
 | GET | `/diag/stats` | read | statystyki |
-| GET | `/diag/sessions` | read | field, match, router, limit |
+| GET | `/diag/sessions` | read | field, match, router, limit, sort, direction, include_raw |
 | GET | `/diag/client/{ident}` | read | days, include_raw, history |
 | GET | `/diag/history/{ident}` | read | radacct |
 | GET | `/diag/timeline/{ident}` | read | oś czasu |
 | GET | `/diff` | read | ostatnie porównanie |
-| GET | `/nat444` | read | ip, days, limit, active_only |
+| GET | `/nat444` | read | ip albo login, days, limit, active_only |
 | GET | `/nat444/find`, `/nat444/lookup`, `/nat444/session/{id}` | read | wyszukiwanie po adresie, porcie, sesji |
 | GET | `/diag/history_mysql/{ident}` | read | próbki z `session_history` |
 | GET | `/diag/action/{id}` | read | szczegóły akcji |
@@ -903,7 +911,7 @@ Auth: `X-API-Key` albo `Authorization: Bearer`, albo ciasteczko sesji (web).
 | POST | `/disconnect` | terminate | login lub ip, wait |
 | POST | `/diag/terminate` | terminate | field, match, router, method, force, dry_run, queue |
 | POST | `/diag/terminate/bulk` | terminate | logins[], method, dry_run |
-| POST | `/diag/refresh` | terminate | wymuszony odczyt |
+| POST | `/diag/refresh` | terminate | wymuszony odczyt; w sesji web tylko lokalny admin |
 | GET | `/actions` | read | limit |
 | GET | `/actions/{id}` | read | szczegóły |
 | POST | `/poll` | terminate | wait |

@@ -59,7 +59,7 @@ HELP_ROWS = [
     ["pppoe terminate <pole> <fraza> [router] [--ssh] [--force]", "rozłącz (domyślnie RADIUS)"],
     ["client show <ip|login> [--days N] [--raw]", "pełna diagnostyka"],
     ["client history <ip|login> [--days N] [--limit N] [--active]", "radacct"],
-    ["client nat444 <ip> [--days N] [--active]", "NAT444 (public IP + porty)"],
+    ["client nat444 <ip|login> [--days N] [--active]", "NAT444 (public IP + porty)"],
     ["nat444 find <public_ip> <port> [czas]", "kto miał public_ip:port (MySQL nat444_find)"],
     ["nat444 lookup <public_ip> <port> [czas]", "wszystkie przypisania portu (MySQL nat444_lookup)"],
     ["nat444 session <Acct-Session-Id>", "przypisania portów jednej sesji"],
@@ -358,7 +358,7 @@ class Shell:
         opts, plain = self._opts(rest)
         if not plain:
             print(render(["polecenie", "opis"], [
-                ["nat444 <ip> [--days N] [--active]",
+                ["nat444 <ip|login> [--days N] [--active]",
                  "przypisania portów klienta (FramedIPAddress)"],
                 ["nat444 find <public_ip> <port> [czas]",
                  "kto miał port (funkcja MySQL nat444_find)"],
@@ -428,7 +428,7 @@ class Shell:
             print(render(["polecenie", "opis"], [
                 ["client show <ip|login> [--days N] [--raw]", "pełna diagnostyka"],
                 ["client history <ip|login> [--days N] [--limit N]", "radacct"],
-                ["client nat444 <ip> [--days N] [--active]", "NAT444"],
+                ["client nat444 <ip|login> [--days N] [--active]", "NAT444"],
                 ["client timeline <ip|login> [--days N]", "oś czasu"],
             ], title="client", width=self._width()))
 

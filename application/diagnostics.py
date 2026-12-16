@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import threading
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -64,6 +65,57 @@ SESS_COLS = [
     "uptime", "router", "grupa", "tryb", "client_id", "state", "uwagi",
 ]
 LONG_FIELDS = {"output", "raw", "steps"}
+
+# NE8000 podaje brak limitu czasu sesji jako największą liczbę 32-bitową.
+UNLIMITED_TIME = 0xFFFFFFFF
+# Zapas przed chwilą zalogowania przy szukaniu wpisów radacct i NAT444.
+LOGIN_MARGIN = 300
+BLOCKED_ROWS = 500
+STAT_DEFAULTS = {
+    "username": "", "pppoe_ip": "", "router": None, "band": None, "state": None,
+    "uptime": None, "rx_bytes": 0, "tx_bytes": 0, "pppoe_ip6": None,
+    "pppoe_ip6_dp": None, "user_group": None, "iface": "", "raw": {}, "db": {},
+    "ipv6_released": {},
+}
+
+
+def _is_ip(value):
+    """Sprawdza, czy tekst jest adresem IP."""
+    try:
+        ipaddress.ip_address(str(value).strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _action_group(status):
+    """Zalicza status akcji do grupy: ok, err albo skipped."""
+    status = str(status or "").lower()
+    if status == "ok":
+        return "ok"
+    if status in ("skipped", "reported"):
+        return "skipped"
+    return "err"
+
+
+def _actions_by_hour(actions, now=None):
+    """Liczy akcje z ostatnich 24 godzin w przedziałach godzinowych."""
+    now = now or time.time()
+    buckets, index = [], {}
+    for back in range(23, -1, -1):
+        moment = datetime.fromtimestamp(now - back * 3600)
+        key = moment.strftime("%Y%m%d%H")
+        bucket = {"label": moment.strftime("%H:00"), "ok": 0, "err": 0, "skipped": 0}
+        buckets.append(bucket)
+        index[key] = bucket
+    for action in actions or []:
+        stamp = action.get("ts")
+        if not stamp:
+            continue
+        bucket = index.get(datetime.fromtimestamp(stamp).strftime("%Y%m%d%H"))
+        if bucket is not None:
+            bucket[_action_group(action.get("status"))] += 1
+    return buckets
 
 
 def _table(title, columns, rows, align=None, footer=None, note=None):
@@ -419,6 +471,15 @@ class Diagnostics:
         self.history_limit = int(cfg.get("history_limit", 10))
         self.max_targets = int(cfg.get("max_targets", 25))
         self.action_limit = int(cfg.get("action_limit", 100))
+        self.sessions_limit = max(1, min(int(cfg.get("sessions_limit", 50)), 5000))
+        self.sessions_sort = str(cfg.get("sessions_sort", "uptime"))
+        self.sessions_direction = (
+            "desc" if str(cfg.get("sessions_direction", "asc")).lower() == "desc"
+            else "asc")
+        self.stats_cache_seconds = max(0, int(cfg.get("stats_cache_seconds", 30)))
+        self._stats_memo = None
+        self._stats_lock = threading.Lock()
+        self._stats_running = False
 
         self.block_profiles = tuple(
             str(value) for value in (cfg.get("block_profiles") or ["64/64", "32/32"]))
@@ -426,6 +487,16 @@ class Diagnostics:
             str(value) for value in (cfg.get("block_groups") or ["pppoe-deny"]))
 
         self.last_radacct_error = None
+
+    def ui_settings(self):
+        """Zwraca ustawienia domyślne konsoli web."""
+        return {
+            "sessions_limit": self.sessions_limit,
+            "sessions_sort": self.sessions_sort,
+            "sessions_direction": self.sessions_direction,
+            "nat444_days": self.nat444_days,
+            "timeline_days": self.timeline_days,
+        }
 
     def _marks(self, client):
         """Zwraca oznaczenia sesji według skonfigurowanych profili blokady."""
@@ -582,11 +653,12 @@ class Diagnostics:
             if str(session.get("username") or "").lower() == ident
         ]
 
-    def _radacct(self, ident, days=None, limit=None, active_only=False):
+    def _radacct(self, ident, days=None, limit=None, active_only=False, since=None):
         """Pobiera historię radacct; błąd zapisuje w last_radacct_error."""
         self.last_radacct_error = None
         days = int(days or self.radacct_days)
         limit = int(limit or self.history_limit)
+        extra = {} if since is None else {"since": since}
 
         try:
             rows = self.ctx.db.pppoe_history(
@@ -594,6 +666,7 @@ class Diagnostics:
                 days=days,
                 limit=limit,
                 active_only=active_only,
+                **extra,
             ) or []
         except TypeError:
             try:
@@ -629,10 +702,72 @@ class Diagnostics:
                 row["duration"] = "—"
         return rows
 
+    def _stats_key(self):
+        """Zwraca znacznik wersji danych w cache."""
+        try:
+            return (self.ctx.cache.updated_at(), self.ctx.cache.count())
+        except Exception:
+            return None
+
+    def invalidate_stats(self):
+        """Wymusza przeliczenie statystyk przy następnym zapytaniu."""
+        self._stats_memo = None
+
     def stats(self):
+        """Zwraca statystyki sesji, licząc je najwyżej raz na stats_cache_seconds.
+
+        Gdy zapamiętany wynik jest trochę starszy, jest zwracany od razu,
+        a nowy liczy się w tle.
+        """
+        memo = self._stats_memo
+        key = self._stats_key()
+        ttl = self.stats_cache_seconds
+        if memo is not None and ttl and key is not None:
+            age = time.time() - memo[1]
+            if memo[0] == key or age < ttl:
+                return self._stats_fresh(memo[2])
+            if age < 10 * ttl:
+                if not self._stats_running:
+                    self._stats_running = True
+                    threading.Thread(target=self._stats_recompute, daemon=True).start()
+                return self._stats_fresh(memo[2])
+        with self._stats_lock:
+            # Inne zapytanie mogło policzyć wynik w czasie oczekiwania.
+            memo = self._stats_memo
+            if memo is not None and ttl and key is not None and memo[0] == key:
+                return self._stats_fresh(memo[2])
+            result = self._stats_compute()
+            self._stats_memo = (key, time.time(), result)
+        return self._stats_fresh(result)
+
+    def _stats_recompute(self):
+        """Liczy statystyki w tle."""
+        try:
+            with self._stats_lock:
+                key = self._stats_key()
+                result = self._stats_compute()
+                self._stats_memo = (key, time.time(), result)
+        except Exception as exc:
+            self._log("exception", "stats: %s" % exc)
+        finally:
+            self._stats_running = False
+
+    def _stats_fresh(self, result):
+        """Uzupełnia zapamiętany wynik o bieżący stan usługi."""
+        live = {
+            "cache_age": self._cache_age(),
+            "last_cycle": self._ppp_attr("last_summary"),
+            "last_error": self._ppp_attr("last_error"),
+            "jobs": self._jobs_size(),
+        }
+        return {**result, "dashboard": {**result["dashboard"], **live}}
+
+    def _stats_compute(self):
         """Buduje statystyki sesji z cache."""
+        # Pola sesji w cache są już wyliczone, więc statystyki nie odtwarzają
+        # obiektów ClientPPPoE z RAW (to był najwolniejszy etap).
         clients = [
-            self._to_client(session)
+            SimpleNamespace(**{**STAT_DEFAULTS, **session})
             for session in self._sessions().values()
             if isinstance(session, dict)
         ]
@@ -748,25 +883,35 @@ class Diagnostics:
             1 for client in clients
             if any(mark["code"].startswith("ipv6_unused") for mark in marks[id(client)]))
 
-        actions = self.actions(15)
-        action_rows = [
-            [
-                action.get("time"),
-                action.get("id"),
-                action.get("kind"),
-                _action_login(action),
-                action.get("ip"),
-                action.get("method") or "-",
-                action.get("status"),
-                action.get("duration_ms"),
-                action.get("nas"),
-                _short(_action_error(action), 60),
-            ]
-            for action in actions
-        ]
+        config = getattr(self.ctx, "cfg", {}) or {}
+        orphan_policy = (config.get("pppoe") or {}).get("orphan_policy", "report")
+        with_nd = sum(1 for client in clients if client.pppoe_ip6)
+        with_pd = sum(1 for client in clients if client.pppoe_ip6_dp)
+        dashboard = {
+            "computed_at": _iso(time.time()),
+            "sessions": len(clients),
+            "blocked": len(blocked),
+            "ipv6_nd": with_nd,
+            "ipv6_pd": with_pd,
+            "ipv6_unused": ipv6_unused,
+            "rx": _human_bytes(rx_total),
+            "tx": _human_bytes(tx_total),
+            "orphan_policy": orphan_policy,
+            "dry_run": bool(config.get("dry_run")),
+            "version": self._version(),
+            "routers": [
+                {"name": row[0], "up": row[2] == "UP", "sessions": row[3],
+                 "error": row[5]}
+                for row in router_rows
+            ],
+            "bands": sorted(
+                bands.items(), key=lambda item: (-item[1], str(item[0]))),
+            "actions_24h": _actions_by_hour(self.actions(500)),
+        }
 
         return {
             "title": "pppoe stats",
+            "dashboard": dashboard,
             "kv": [_kv("Podsumowanie", [
                 ("sesje w cache", len(clients)),
                 ("wiek cache [s]", self._cache_age()),
@@ -784,18 +929,9 @@ class Diagnostics:
                         for key, value in sorted(states.items())
                     ) or "-",
                 ),
-                (
-                    "z IPv6 ND",
-                    sum(1 for client in clients if getattr(client, "pppoe_ip6", None)),
-                ),
-                (
-                    "z IPv6 PD",
-                    sum(1 for client in clients if getattr(client, "pppoe_ip6_dp", None)),
-                ),
-                (
-                    "zablokowani",
-                    len(blocked),
-                ),
+                ("z IPv6 ND", with_nd),
+                ("z IPv6 PD", with_pd),
+                ("zablokowani", len(blocked)),
                 ("IPv6 w bazie, nieużywany", ipv6_unused),
                 (
                     "ruch RX / TX",
@@ -804,13 +940,9 @@ class Diagnostics:
                 ("ostatni cykl", self._ppp_attr("last_summary") or "-"),
                 ("ostatni błąd", self._ppp_attr("last_error") or "-"),
                 ("kolejka jobs", self._jobs_size()),
-                (
-                    "orphan_policy",
-                    ((getattr(self.ctx, "cfg", {}) or {})
-                     .get("pppoe", {}).get("orphan_policy", "report")),
-                ),
-                ("dry_run", (getattr(self.ctx, "cfg", {}) or {}).get("dry_run")),
-                ("wersja", self._version()),
+                ("orphan_policy", orphan_policy),
+                ("dry_run", config.get("dry_run")),
+                ("wersja", dashboard["version"]),
             ])],
             "tables": [
                 _table(
@@ -861,7 +993,7 @@ class Diagnostics:
                     align={"tx": "r", "rx": "r"},
                 ), marks=[marks[id(client)] for client in top_tx]),
                 dict(_table(
-                    "Zablokowani (maks. 100)",
+                    "Klienci w blokadzie",
                     ["login", "ip", "band", "router", "uwagi"],
                     [
                         [
@@ -871,9 +1003,9 @@ class Diagnostics:
                             client.router or "-",
                             marks_text(marks[id(client)]),
                         ]
-                        for client in blocked[:100]
+                        for client in blocked[:BLOCKED_ROWS]
                     ],
-                ), marks=[marks[id(client)] for client in blocked[:100]]),
+                ), marks=[marks[id(client)] for client in blocked[:BLOCKED_ROWS]]),
                 _table(
                     "Prędkości (down/up)",
                     ["band", "sesje"],
@@ -885,13 +1017,6 @@ class Diagnostics:
                     ],
                     align={"sesje": "r"},
                 ),
-                _table(
-                    "Ostatnie akcje",
-                    ACTION_COLS,
-                    action_rows,
-                    align=ACTION_ALIGN,
-                    note="szczegóły: 'action <id>' / GET /diag/action/<id>",
-                ),
             ],
         }
 
@@ -899,7 +1024,8 @@ class Diagnostics:
     def _sort_value(session, field):
         """Zwraca klucz sortowania sesji."""
         if field == "uptime":
-            return _hms_to_seconds(session.get("uptime")) or 0
+            seconds = _hms_to_seconds(session.get("uptime"))
+            return -1 if seconds is None else seconds
         if field in ("ip", "pppoe_ip"):
             try:
                 return int(ipaddress.ip_address(session.get("pppoe_ip")))
@@ -919,7 +1045,7 @@ class Diagnostics:
         return str(session.get(field) or "").lower()
 
     def show(self, field="login", match="", router=None, limit=200,
-             sort="uptime", direction="desc"):
+             sort="uptime", direction="desc", include_raw=True):
         """Buduje listę sesji spełniających kryterium."""
         router_resolved = self.router_name(router)
         sessions = self._match(field, match, router_resolved or router)
@@ -935,6 +1061,10 @@ class Diagnostics:
             key=lambda session: self._sort_value(session, sort),
             reverse=direction == "desc",
         )
+        if sort == "uptime" and direction == "asc":
+            # Sesje o nieznanym czasie trwania nie udają najnowszych.
+            sessions.sort(
+                key=lambda session: self._sort_value(session, sort) < 0)
 
         limit = max(1, min(int(limit or 200), 5000)
         )
@@ -942,6 +1072,8 @@ class Diagnostics:
         for session in sessions[:limit]:
             session = dict(session)
             session["marks"] = self._marks(self._to_client(session))
+            if not include_raw:
+                session["raw"] = {}
             returned.append(session)
         rows = [
             [
@@ -995,6 +1127,107 @@ class Diagnostics:
             ]
         return result
 
+    @staticmethod
+    def _login_since(uptime, days):
+        """Zwraca początek okna zapytań dla sesji starszej niż days dni, inaczej None."""
+        if uptime is None:
+            return None
+        now = time.time()
+        since = now - uptime - LOGIN_MARGIN
+        if since >= now - days * 86400:
+            return None
+        return datetime.fromtimestamp(since).replace(microsecond=0)
+
+    def _offline_client(self, result, ident, days, limit):
+        """Uzupełnia diagnostykę loginu lub IP bez aktywnej sesji w cache."""
+        hist = self._radacct(ident, days=days, limit=limit)
+        span = max(days, self.radacct_days)
+        if not hist and not self.last_radacct_error and span > days:
+            hist = self._radacct(ident, days=span, limit=limit)
+            if hist:
+                result["notes"].append(
+                    "brak sesji w %s dni, pokazano ostatnie z %s dni" % (days, span))
+                days = span
+        error = self.last_radacct_error
+        result["session"] = None
+        result["history"] = hist
+
+        current = next(
+            (row for row in hist if row.get("active") == "ACTIVE"),
+            hist[0] if hist else None,
+        )
+        is_active = bool(current) and current.get("active") == "ACTIVE"
+        if is_active:
+            alert = {"code": "nocache", "level": "warn", "label": "BRAK W CACHE",
+                     "title": "radacct pokazuje aktywną sesję, której nie ma "
+                              "w ostatnim odczycie z routerów"}
+        else:
+            stopped = (current or {}).get("stop")
+            alert = {"code": "offline", "level": "bad", "label": "OFFLINE",
+                     "title": "brak aktywnej sesji PPPoE"
+                              + (", ostatnia zakończona %s" % stopped if stopped else "")}
+        result["alerts"] = [alert]
+
+        if current:
+            result["kv"].append(_kv("Ostatnia sesja", [
+                ("stan", "ONLINE w radacct (brak w cache)" if is_active
+                else "OFFLINE (brak sesji w cache)"),
+                ("login", current.get("username") or ident),
+                ("IPv4", current.get("ip") or "-"),
+                ("MAC", current.get("mac") or "-"),
+                ("router / NAS", current.get("nas") or "-"),
+                ("session_id", current.get("session_id") or "-"),
+                ("acctuniqueid", current.get("unique_id") or "-"),
+                ("początek sesji", current.get("start") or "-"),
+                ("koniec sesji", current.get("stop") or "nadal aktywna"),
+                ("powód zakończenia", current.get("cause") or "-"),
+                ("czas trwania", current.get("duration") or "—"),
+                ("RX / TX", "%s / %s" % (
+                    current.get("rx") or "-",
+                    current.get("tx") or "-",
+                )),
+            ]))
+        else:
+            result["notes"].append(
+                "brak aktywnej sesji w cache dla %s; brak wpisów w radacct "
+                "za ostatnie %s dni" % (ident, span)
+            )
+
+        username = (current or {}).get("username")
+        if not username and not _is_ip(ident):
+            username = str(ident)
+        client_id = self._call("client_id_by_username", username) if username else None
+        customer = self._call("client_info", client_id) if client_id else None
+        if customer:
+            result["kv"].append(self._customer_block(customer))
+
+        if error:
+            result["notes"].append("radacct: %s" % error)
+
+        if hist:
+            result["tables"].append(_table(
+                "radacct (%s dni, %s sesji)" % (days, len(hist)),
+                RADACCT_COLS,
+                hist,
+                align=RADACCT_ALIGN,
+            ))
+        if current and current.get("session_id"):
+            nat = self._call("nat444_by_session", current["session_id"]) or []
+            if nat:
+                result["tables"].append(_table(
+                    "NAT444 ostatniej sesji", NAT444_COLS, nat, align=NAT444_ALIGN))
+        return result
+
+    @staticmethod
+    def _customer_block(customer):
+        """Buduje blok z danymi abonenta."""
+        return _kv("Abonent (ISAS)", [
+            ("client_code", customer.get("client_code")),
+            ("nazwa", customer.get("name")),
+            ("adres", customer.get("address")),
+            ("ID", customer.get("id")),
+        ])
+
     def client(self, ident, days=None, include_raw=False, history=None):
         """Buduje pełną diagnostykę abonenta."""
         days = int(days or 60)
@@ -1011,62 +1244,17 @@ class Diagnostics:
 
         sessions = self._match_ident(ident)
         if not sessions:
-            hist = self._radacct(ident, days=days, limit=limit)
-            result["found"] = False
-            result["session"] = None
-            result["history"] = hist
-
-            latest = hist[0] if hist else None
-            active = next(
-                (row for row in hist if row.get("active") == "ACTIVE"),
-                None,
-            )
-            current = active or latest
-
-            if current:
-                is_active = current.get("active") == "ACTIVE"
-                result["kv"].append(_kv("Klient poza cache PPPoE", [
-                    ("stan", "ONLINE w radacct (brak w cache)" if is_active
-                    else "OFFLINE (brak sesji w cache)"),
-                    ("login", current.get("username") or ident),
-                    ("IPv4", current.get("ip") or "-"),
-                    ("router / NAS", current.get("nas") or "-"),
-                    ("session_id", current.get("session_id") or "-"),
-                    ("acctuniqueid", current.get("unique_id") or "-"),
-                    ("początek sesji", current.get("start") or "-"),
-                    ("koniec sesji", current.get("stop") or "nadal aktywna"),
-                    ("powód zakończenia", current.get("cause") or "-"),
-                    ("czas trwania", current.get("duration") or "—"),
-                    ("RX / TX", "%s / %s" % (
-                        current.get("rx") or "-",
-                        current.get("tx") or "-",
-                    )),
-                ]))
-            else:
-                result["notes"].append(
-                    "brak aktywnej sesji w cache dla %s; brak wpisów w radacct "
-                    "za ostatnie %s dni" % (ident, days)
-                )
-
-            if self.last_radacct_error:
-                result["notes"].append(
-                    "radacct: %s" % self.last_radacct_error
-                )
-
-            if hist:
-                result["tables"].append(_table(
-                    "radacct (%s dni, %s sesji)" % (days, len(hist)),
-                    RADACCT_COLS,
-                    hist,
-                    align=RADACCT_ALIGN,
-                ))
-            return result
-
+            return self._offline_client(result, ident, days, limit)
 
         result["found"] = True
         for session in sessions:
             client = self._to_client(session)
-            client.nat444 = self._call("nat444_by_ip", client.pppoe_ip, days=days) or []
+            uptime = _hms_to_seconds(getattr(client, "uptime", None))
+            since = self._login_since(uptime, days)
+            extra = {} if since is None else {"since": since}
+            window = "od %s" % since if since else "%s dni" % days
+            client.nat444 = self._call(
+                "nat444_by_ip", client.pppoe_ip, days=days, **extra) or []
             is_accel = str(getattr(client, "router_kind", "") or "").lower() == "accel"
             client.nat1n = (
                 self._call("nat1n_actual", client.pppoe_ip) or []
@@ -1081,11 +1269,10 @@ class Diagnostics:
                 )
                 customer = self._call("client_info", client_id) if client_id else None
 
-            hist = self._radacct(client.username, days=days, limit=limit)
+            hist = self._radacct(client.username, days=days, limit=limit, since=since)
             if self.last_radacct_error:
                 result["notes"].append("radacct: %s" % self.last_radacct_error)
 
-            uptime = _hms_to_seconds(getattr(client, "uptime", None))
             connected_at = None
             method = getattr(client, "connected_at", None)
             if callable(method):
@@ -1198,8 +1385,14 @@ class Diagnostics:
                 ),
             ]))
 
-            if getattr(client, "time_limit", None) is not None or \
-                    getattr(client, "time_remain", None) is not None:
+            limits = [getattr(client, "time_limit", None),
+                      getattr(client, "time_remain", None)]
+            if any(isinstance(value, int) and value >= UNLIMITED_TIME
+                   for value in limits):
+                result["kv"].append(_kv("Limit czasu sesji", [
+                    ("limit", "brak limitu"),
+                ]))
+            elif any(value is not None for value in limits):
                 result["kv"].append(_kv("Limit czasu sesji", [
                     (
                         "Session time limit",
@@ -1223,17 +1416,12 @@ class Diagnostics:
                 ]))
 
             if customer:
-                result["kv"].append(_kv("Abonent (ISAS)", [
-                    ("client_code", customer.get("client_code")),
-                    ("nazwa", customer.get("name")),
-                    ("adres", customer.get("address")),
-                    ("ID", customer.get("id")),
-                ]))
+                result["kv"].append(self._customer_block(customer))
 
             if hist:
                 result["tables"].append(
                     _table(
-                        "radacct (%s dni, %s sesji)" % (days, len(hist)),
+                        "radacct (%s, %s sesji)" % (window, len(hist)),
                         RADACCT_COLS,
                         hist,
                         align=RADACCT_ALIGN,
@@ -1242,7 +1430,7 @@ class Diagnostics:
             if client.nat444:
                 result["tables"].append(
                     _table(
-                        "NAT444 (ostatnie %s dni)" % days,
+                        "NAT444 (%s)" % (window if since else "ostatnie %s dni" % days),
                         NAT444_COLS,
                         client.nat444,
                         align=NAT444_ALIGN,
@@ -1276,23 +1464,36 @@ class Diagnostics:
             result["session"] = _json_client(client, include_raw=include_raw)
         return result
 
-    def nat444(self, ip, days=None, limit=200, active_only=False):
-        """Zwraca przypisania NAT444 dla adresu klienta."""
-        rows = self._call(
-            "nat444_by_ip",
-            ip,
-            days=days or self.nat444_days,
-            limit=limit,
-            active_only=active_only,
-        ) or []
+    def nat444(self, ip=None, days=None, limit=200, active_only=False, login=None):
+        """Zwraca przypisania NAT444 klienta podanego adresem IP albo loginem.
+
+        Wynik zawiera wszystkie przypisania aktywne oraz zakończone w ostatnich
+        days dniach.
+        """
+        query = str(ip or login or "").strip()
+        days = int(days or self.nat444_days)
+        limit = int(limit or 200)
+        notes = []
+        if not query:
+            rows = []
+            notes.append("podaj adres IP klienta albo login")
+        elif _is_ip(query):
+            rows = self._call(
+                "nat444_by_ip", query, days=days, limit=limit,
+                active_only=active_only) or []
+        else:
+            rows, notes = self._nat444_by_login(query, days, limit, active_only)
+        notes.append("aktywne" if active_only else
+                     "aktywne oraz zakończone w ostatnich %s dniach" % days)
         return {
-            "title": "nat444 %s" % ip,
+            "title": "nat444 %s" % query,
             "count": len(rows),
             "kv": [],
+            "notes": notes,
             "show_count": True,
             "tables": [
                 _table(
-                    "NAT444 dla %s" % ip,
+                    "NAT444 dla %s" % query,
                     NAT444_COLS,
                     rows,
                     align=NAT444_ALIGN,
@@ -1300,6 +1501,56 @@ class Diagnostics:
             ],
             "rows": rows,
         }
+
+    def _nat444_by_login(self, login, days, limit, active_only):
+        """Szuka NAT444 dla adresów, które login miał w oknie czasowym.
+
+        Z adresu dzielonego w czasie z innym abonentem brane są tylko wpisy
+        należące do sesji podanego loginu.
+        """
+        now = time.time()
+        windows = {}
+        ids = set()
+        for session in self._match_ident(login):
+            uptime = _hms_to_seconds(session.get("uptime"))
+            start = now - uptime if uptime is not None else now - days * 86400
+            if session.get("pppoe_ip"):
+                windows.setdefault(session["pppoe_ip"], []).append((start, now))
+            if session.get("session_id"):
+                ids.add(session["session_id"])
+        for row in self._radacct(login, days=days, limit=200):
+            if row.get("session_id"):
+                ids.add(row["session_id"])
+            if row.get("ip") and row.get("start_ts"):
+                windows.setdefault(row["ip"], []).append(
+                    (row["start_ts"], row.get("stop_ts") or now))
+        notes = []
+        if self.last_radacct_error:
+            notes.append("radacct: %s" % self.last_radacct_error)
+        if not windows:
+            notes.append(
+                "brak sesji loginu %s w cache i radacct z %s dni" % (login, days))
+            return [], notes
+
+        found = []
+        for address, spans in sorted(windows.items()):
+            first = min(start for start, _ in spans) - LOGIN_MARGIN
+            extra = {}
+            if first < now - days * 86400:
+                extra["since"] = datetime.fromtimestamp(first).replace(microsecond=0)
+            for row in self._call(
+                    "nat444_by_ip", address, days=days, limit=1000,
+                    active_only=active_only, **extra) or []:
+                start = _ts(row.get("start"))
+                stop = _ts(row.get("stop")) or now
+                if row.get("session_id") in ids or (start is not None and any(
+                        start < end + LOGIN_MARGIN and stop > begin - LOGIN_MARGIN
+                        for begin, end in spans)):
+                    found.append(row)
+        found.sort(key=lambda row: str(row.get("start") or ""), reverse=True)
+        found.sort(key=lambda row: not row.get("active"))
+        notes.append("login %s, adresy: %s" % (login, ", ".join(sorted(windows))))
+        return found[:limit], notes
 
     def nat444_find(self, public_ip, port, when=None, limit=500):
         """Wyszukuje, kto korzystał z publicznego IP i portu."""
@@ -1401,6 +1652,7 @@ class Diagnostics:
         req_days = int(days or self.timeline_days)
         notes = []
 
+        shown_days = req_days
         hist = self._radacct(ident, days=req_days, limit=2000)
         error = self.last_radacct_error
         if not hist and not error:
@@ -1408,6 +1660,7 @@ class Diagnostics:
             hist = self._radacct(ident, days=span, limit=2000)
             error = self.last_radacct_error
             if hist:
+                shown_days = span
                 notes.append(
                     "brak sesji w %s dni, okno poszerzono do %s dni"
                     % (req_days, span)
@@ -1422,11 +1675,9 @@ class Diagnostics:
         )
         ip = client.pppoe_ip if client else (hist[0].get("ip") if hist else None)
 
-        starts = [item["start_ts"] for item in hist if item.get("start_ts")]
-        window_from = min([now - req_days * 86400] + starts)
+        # Dane obejmują całe sesje, a wykres tylko wybrane okno.
+        window_from = now - shown_days * 86400
         uptime = _hms_to_seconds(getattr(client, "uptime", None)) if client else None
-        if uptime:
-            window_from = min(window_from, now - uptime)
 
         def bar(from_ts, to_ts, label, kind, meta=None):
             """Buduje pojedynczy odcinek osi czasu."""
@@ -1479,7 +1730,8 @@ class Diagnostics:
             for item in hist
             if item.get("start_ts") and item.get("ip")
         ]
-        merged = self._merge_runs(raw_v4, now=now)
+        merged = [run for run in self._merge_runs(raw_v4, now=now)
+                  if run["stop_ts"] > window_from]
         ipv4_bars = [
             bar(run["start_ts"], run["stop_ts"], run["ip"], "v4")
             for run in merged
@@ -1494,7 +1746,8 @@ class Diagnostics:
         store = getattr(self.ctx, "history", None)
         if login and store is not None:
             try:
-                samples = store.series(login, since=window_from - 3600) or []
+                samples = store.series(
+                    login, since=window_from - 3600, limit=50000) or []
             except Exception as exc:
                 self._log("exception", "history: %s" % exc)
         samples.sort(key=lambda sample: sample.get("ts") or 0)
@@ -1518,12 +1771,17 @@ class Diagnostics:
                     current = bar(timestamp, None, str(value), kind)
             if current is not None:
                 output.append(current)
+            attr = {"ip6": "pppoe_ip6", "ip6dp": "pppoe_ip6_dp"}.get(field, field)
+            value = getattr(client, attr, None) if client else None
+            if not output and value and uptime:
+                output.append(
+                    bar(now - uptime, now, str(value), kind, {"source": "cache"}))
             return output
 
         nat_bars = []
         if ip:
             for row in self._call(
-                    "nat444_by_ip", ip, days=max(req_days, 30), limit=1000) or []:
+                    "nat444_by_ip", ip, days=shown_days, limit=1000) or []:
                 start_ts = row.get("start_ts") or _ts(row.get("start"))
                 if not start_ts:
                     continue
@@ -1556,6 +1814,10 @@ class Diagnostics:
                         row,
                     )
                 )
+
+        session_bars = [item for item in session_bars if item["to_ts"] > window_from]
+        nat_bars = [item for item in nat_bars if item["to_ts"] > window_from]
+        nat1n_bars = [item for item in nat1n_bars if item["to_ts"] > window_from]
 
         ips = [run["ip"] for run in merged]
         summary = {

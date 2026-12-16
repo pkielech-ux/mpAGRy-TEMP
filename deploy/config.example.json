@@ -231,7 +231,11 @@
       "history_limit": 25,
       "max_targets": 25,
       "action_limit": 100,
-      "offline_log": "debug"
+      "offline_log": "debug",
+      "sessions_limit": 50,
+      "sessions_sort": "uptime",
+      "sessions_direction": "asc",
+      "stats_cache_seconds": 30
     }
   },
 

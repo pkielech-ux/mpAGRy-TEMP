@@ -410,7 +410,7 @@ class DB:
 
     def pppoe_history(self, ident=None, days=None, limit=25, active_only=False,
                       username=None, ip=None, session_id=None, unique_id=None,
-                      **kwargs):
+                      since=None, **kwargs):
         """Zwraca historię sesji PPPoE z radacct, od najnowszej.
 
         ident może być loginem, adresem IP, Acct-Session-Id lub Acct-Unique-Id.
@@ -418,8 +418,7 @@ class DB:
         cfg = self.config.get("radius", {}) or {}
         days = int(days or kwargs.get("days") or cfg.get("radacct_days", 60))
         limit = max(1, int(limit or kwargs.get("limit") or cfg.get("radacct_limit", 10)))
-        since = datetime.now() - timedelta(days=days)
-
+        since = since or datetime.now() - timedelta(days=days)
 
         ident = str(ident).strip() if ident is not None else None
         if username or (ident and "@" in ident and not self.IDENT_IP.match(ident)):
@@ -438,7 +437,9 @@ class DB:
         sql = ("SELECT acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, "
                "callingstationid, acctstarttime, acctupdatetime, acctstoptime, acctsessiontime, "
                "acctinputoctets, acctoutputoctets, acctterminatecause, nasportid "
-               "FROM radacct WHERE " + where + " AND acctstarttime >= %s")
+               "FROM radacct WHERE " + where +
+               # Także sesje zaczęte przed oknem, które w nim jeszcze trwały.
+               " AND (acctstoptime IS NULL OR acctstoptime >= %s)")
         params = [value, since]
         if active_only:
             sql += " AND acctstoptime IS NULL"
@@ -700,19 +701,23 @@ class DB:
             "minutes": minutes,
         }
 
-    def nat444_by_ip(self, ip, days=None, limit=None, active_only=False):
-        """Zwraca przypisania NAT444 dla prywatnego adresu klienta z ostatnich dni."""
+    def nat444_by_ip(self, ip, days=None, limit=None, active_only=False, since=None):
+        """Zwraca przypisania NAT444 dla prywatnego adresu klienta.
+
+        Wszystkie aktywne oraz zakończone po since (domyślnie ostatnie days dni).
+        """
         cfg = self.config.get("nat444", {}) or {}
         days = int(days if days is not None else cfg.get("default_days", 7))
         limit = int(limit or cfg.get("max_rows", 500))
-        since = datetime.now() - timedelta(days=days)
+        since = since or datetime.now() - timedelta(days=days)
         sql = ("SELECT AcctSessionId, FramedIPAddress, NATPublicAddress, NATStartPort, "
                "NATEndPort, NATStartTime, NATStopTime, NATUpdateTime "
-               "FROM nat444log WHERE FramedIPAddress = %s AND NATStartTime >= %s")
+               "FROM nat444log WHERE FramedIPAddress = %s "
+               "AND (NATStopTime IS NULL OR NATStopTime >= %s)")
         params = [str(ip), since]
         if active_only:
             sql += " AND NATStopTime IS NULL"
-        sql += " ORDER BY NATStartTime DESC LIMIT %s"
+        sql += " ORDER BY (NATStopTime IS NULL) DESC, NATStartTime DESC LIMIT %s"
         params.append(limit)
         try:
             rows = self.conn("radius").query_dict(sql, tuple(params)) or []

@@ -188,6 +188,20 @@ def create_app(app_ctx) -> FastAPI:
     read = Depends(require("read"))
     write = Depends(require("terminate"))
 
+    def may_refresh(principal):
+        """Odświeżanie cache: lokalny administrator albo klucz API."""
+        return (principal is None or principal.method in ("api-key", "disabled")
+                or principal.is_local_admin())
+
+    def require_refresh(principal=Depends(principal_of)):
+        """Odrzuca ręczne odświeżanie od kont innych niż lokalny administrator."""
+        if not may_refresh(principal):
+            raise HTTPException(
+                status_code=403,
+                detail="odświeżanie cache jest dostępne tylko dla lokalnego konta admin")
+
+    refresh_only = Depends(require_refresh)
+
     # Logowanie web
     @api.post("/ui/login")
     def ui_login(body: LoginRequest, request: Request, response: Response):
@@ -217,7 +231,9 @@ def create_app(app_ctx) -> FastAPI:
     def me(principal=Depends(principal_of)):
         """Zwraca dane zalogowanego użytkownika i stan uwierzytelniania."""
         return {"principal": principal.to_dict() if principal else None,
-                "auth": auth.health()}
+                "auth": auth.health(),
+                "can_refresh": may_refresh(principal),
+                "ui": diag.ui_settings()}
 
     @api.get("/ui/status", dependencies=[read])
     def ui_status():
@@ -318,6 +334,7 @@ def create_app(app_ctx) -> FastAPI:
         limit: int = Query(500, ge=1, le=5000),
         sort: str = "uptime",
         direction: str = "desc",
+        include_raw: bool = True,
     ):
         """Wyszukuje sesje według pola i frazy."""
         if 0 < len(match.strip()) < 2:
@@ -333,6 +350,7 @@ def create_app(app_ctx) -> FastAPI:
                 limit=limit,
                 sort=sort,
                 direction=direction,
+                include_raw=include_raw,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
@@ -449,19 +467,25 @@ def create_app(app_ctx) -> FastAPI:
         }
 
     # NAT444
-    @api.post("/diag/refresh", dependencies=[write])
+    @api.post("/diag/refresh", dependencies=[write, refresh_only])
     def diag_refresh(router: Optional[str] = None):
         """Wymusza odświeżenie sesji ze wszystkich routerów albo z jednego."""
         try:
-            return app_ctx.diag_refresh(router)
+            result = app_ctx.diag_refresh(router)
+            diag.invalidate_stats()
+            return result
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
 
     @api.get("/nat444", dependencies=[read])
-    def nat444(ip: str, days: Optional[int] = None, limit: int = Query(200, le=1000),
-               active_only: bool = False):
-        """Zwraca przypisania NAT444 dla adresu klienta."""
-        return diag.nat444(ip, days=days, limit=limit, active_only=active_only)
+    def nat444(ip: Optional[str] = None, days: Optional[int] = None,
+               limit: int = Query(200, le=1000), active_only: bool = False,
+               login: Optional[str] = None):
+        """Zwraca przypisania NAT444 klienta po adresie IP albo loginie."""
+        if not (ip or login):
+            raise HTTPException(status_code=422, detail="podaj ip albo login")
+        return diag.nat444(ip, days=days, limit=limit, active_only=active_only,
+                           login=login)
 
     @api.get("/nat444/find", dependencies=[read])
     def nat444_find_api(
@@ -562,12 +586,12 @@ def create_app(app_ctx) -> FastAPI:
         return _job_response(app_ctx.jobs.submit("disconnect", body.model_dump(),
                                                  wait=body.wait))
 
-    @api.post("/poll", dependencies=[write])
+    @api.post("/poll", dependencies=[write, refresh_only])
     def poll(wait: bool = True):
         """Zleca odczyt sesji z routerów."""
         return _job_response(app_ctx.jobs.submit("poll", {}, wait=wait))
 
-    @api.post("/refresh", dependencies=[write])
+    @api.post("/refresh", dependencies=[write, refresh_only])
     def refresh(body: RefreshRequest):
         """Zleca odświeżenie wybranych routerów."""
         return _job_response(app_ctx.jobs.submit("refresh", body.model_dump(),
