@@ -421,6 +421,7 @@ class TelemetryAccessUsers(dict):
         self.source = source
         self.router = router
         self.updated_at = None
+        self.read_started = None
         self.notifications = 0
 
     def get_param(self, username, param, default=None):
@@ -461,15 +462,35 @@ class TelemetryStore:
         self._routers = {}
         self._meta = {}
         self._interval = {}
+        self._max_age = {}
+        self._ssh_done = {}
+        self._managed = set()
+
+    def manage(self, router):
+        self._managed.add(router)
+
+    def is_managed(self, router):
+        return router in self._managed
+
+    def ssh_done(self, router):
+        """Event: pierwszy odczyt SSH routera zakonczony -> mozna startowac gNMI."""
+        with self._lock:
+            return self._ssh_done.setdefault(router, threading.Event())
+
+    def set_max_age(self, router, seconds):
+        """router.<NAZWA>.access_telemetry_max_age - tyle probka musi przezyc."""
+        self._max_age[router] = float(seconds or 0)
 
     def set_interval(self, router, seconds):
         self._interval[router] = max(10.0, float(seconds or 300))
 
     def expire_after(self, router):
         return max(self.min_expire,
-                   self._interval.get(router, 300.0) * self.expire_factor)
+                   self._interval.get(router, 300.0) * self.expire_factor,
+                   self._max_age.get(router, 0.0))
 
-    def ingest_params(self, router, params_list, source="gnmi"):
+    def ingest_params(self, router, params_list, source="gnmi",
+                      read_started=None):
         """Zapisuje nową próbkę; pusta próbka NIE zmienia last_ingest."""
         if not router:
             return 0
@@ -481,6 +502,7 @@ class TelemetryStore:
 
         now = time.time()
         added = 0
+        keys = set()
 
         with self._lock:
             bucket = self._routers.setdefault(router, {})
@@ -498,7 +520,11 @@ class TelemetryStore:
                     else (name + "|" + ip)
                 )
 
-                if key not in bucket:
+                keys.add(key)
+                previous = bucket.get(key)
+                # nowy uzytkownik pod tym samym indeksem = nowa sesja
+                if previous is None or str(
+                        previous[0].get("User name") or "").strip().lower() != name:
                     added += 1
                     bucket[key] = (params, now, router)
                     continue
@@ -509,6 +535,14 @@ class TelemetryStore:
                 merged = dict(previous)
                 merged.update(params)
                 bucket[key] = (merged, now, router)
+
+            # Odczyt kolumnowy to pelna migawka: sesje, ktorych w niej nie ma,
+            # juz nie istnieja. Przy podejrzanie malej probce nic nie usuwamy.
+            last_size = (self._meta.get(router) or {}).get("last_ingest_size") or 0
+            if (source == "gnmi-columns" and keys
+                    and len(keys) >= 0.9 * last_size):
+                for key in [k for k in bucket if k not in keys]:
+                    bucket.pop(key, None)
 
             meta = self._meta.setdefault(router, {
                 "notifications": 0,
@@ -524,6 +558,7 @@ class TelemetryStore:
                     meta.get("notifications", 0)
                 ) + 1
                 meta["last_ingest"] = now
+                meta["read_started"] = read_started or now
                 meta["last_ingest_size"] = len(params_list)
                 meta["source"] = source
                 meta["last_error"] = None
@@ -592,6 +627,7 @@ class TelemetryStore:
 
         meta = self._meta.get(router) or {}
         result.updated_at = meta.get("last_ingest")
+        result.read_started = meta.get("read_started")
         result.notifications = meta.get("notifications") or 0
 
         if not result.updated_at:
@@ -705,6 +741,12 @@ class GnmiRouter(threading.Thread):
     def _run_columns(self):
         from . import gnmi_columns
         wait = 5.0
+        gate = self.store.ssh_done(self.router)
+        deadline = time.time() + 1800
+        if not gate.is_set():
+            self.log("1v", "gNMI: czekam na koniec pierwszego odczytu SSH")
+        while not (gate.is_set() or self._stop.is_set() or time.time() > deadline):
+            gate.wait(2)
         while not self._stop.is_set():
             started = time.time()
             GNMI_INFLIGHT.add(self.router)
@@ -718,7 +760,8 @@ class GnmiRouter(threading.Thread):
                 params_list = [to_params(node) for node in nodes]
                 params_list = [p for p in params_list if p.get("User name")]
                 self.store.ingest_params(self.router, params_list,
-                                         source="gnmi-columns")
+                                         source="gnmi-columns",
+                                         read_started=started)
                 self.notifications += 1
                 self.lines += len(nodes)
                 if nodes:
@@ -911,6 +954,15 @@ class GnmiDialinManager:
         for name, (address, cfg) in self._router_configs().items():
             if name in self.threads:
                 continue
+            router_cfg = (self.config.get("router") or {}).get(name) or {}
+            pppoe_cfg = self.config.get("pppoe") or {}
+            self.store.set_max_age(
+                name,
+                router_cfg.get("access_telemetry_max_age")
+                or pppoe_cfg.get("access_telemetry_max_age"),
+            )
+            if str(cfg.get("mode") or "columns").lower() == "columns":
+                self.store.manage(name)
             thread = GnmiRouter(name, address, cfg, self.logger, self.store)
             thread.start()
             self.threads[name] = thread

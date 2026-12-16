@@ -79,6 +79,8 @@ class MPAGR:
             cache=self.cache,
         )
 
+        self.routers.tracker = self.executor.drop_disconnected
+
         self.ppp = PPP(self.cfg, self.logger, self.routers, self.db, self.cache,
                        self.comparator, self.executor, self.state, history=self.history)
 

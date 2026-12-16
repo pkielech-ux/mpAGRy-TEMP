@@ -15,6 +15,7 @@ from .logger import Logger
 
 MONITOR = "monitor"
 DEAD_TTL = 900
+DONE_TTL = 3600                 # bezpiecznik, gdy router przestanie odpowiadac
 DEAD_CODES = (42, 45)          # Disconnect-NAK / CoA-NAK
 DEAD_MARKERS = ("session context not found", "residual session context removed",
                 "(503)", "(201)", "brak kontekstu")
@@ -137,6 +138,51 @@ class ActionExecutor:
                            ttl=self.cooldown)
         except Exception:
             pass
+
+    # ------------------------------------------------------------------ wykonane
+    def _done(self, ip, username, router):
+        """Wpis o wykonanej akcji, ktorej dane z routera jeszcze nie widzialy."""
+        if self.state is None or router is None:
+            return None
+        try:
+            rec = self.state.get_json("done:%s" % ip)
+        except Exception:
+            return None
+        if not rec or rec.get("user") != str(username or "").lower():
+            return None
+        if (getattr(router, "data_ts", None) or 0) > rec.get("ts", 0):
+            return None
+        return rec
+
+    def _waiting(self, action, router):
+        rec = self._done(action.ip, action.username, router)
+        if not rec:
+            return False
+        return bool(rec.get("gone")) or (
+            rec.get("kind") == action.kind
+            and rec.get("down") == action.down and rec.get("up") == action.up)
+
+    def _mark_done(self, action, gone):
+        if self.state is None:
+            return
+        try:
+            self.state.set_json("done:%s" % action.ip, {
+                "ts": time.time(), "user": str(action.username or "").lower(),
+                "kind": action.kind, "down": action.down, "up": action.up,
+                "gone": gone}, ttl=DONE_TTL)
+            if gone and self.cache is not None:
+                self.cache.remove(action.ip)
+        except Exception as exc:
+            self.logger.display("e3", "mark_done: %s" % exc, "ACTION")
+
+    def drop_disconnected(self, clients):
+        """Usuwa z odczytu sesje rozlaczone po czasie pobrania danych."""
+        out = {}
+        for ip, client in clients.items():
+            rec = self._done(ip, client.username, self._router(client.router))
+            if not (rec and rec.get("gone")):
+                out[ip] = client
+        return out
 
     # ------------------------------------------------------------------ metody
     def _resolve_method(self, action, router, method):
@@ -327,6 +373,15 @@ class ActionExecutor:
                     self.bump("dead_skip")
                     records.append(record)
                     continue
+                if not force and self._waiting(action, router):
+                    record = action.to_dict()
+                    record.update({"router": router_name, "method": "telnet",
+                                   "status": "skipped", "pending": True,
+                                   "reason": "wykonane - czeka na nowy odczyt",
+                                   "duration_ms": 0})
+                    self.bump("pending")
+                    records.append(record)
+                    continue
                 if not force and self._cooled(action):
                     record = action.to_dict()
                     record.update({"router": router_name, "method": "telnet",
@@ -366,6 +421,7 @@ class ActionExecutor:
                 record.setdefault("duration_ms", 0)
                 if record.get("status") == "ok":
                     self._mark_cooldown(action)
+                    self._mark_done(action, gone=True)
                     self.bump("ok")
                 else:
                     self.bump("error")
@@ -381,6 +437,14 @@ class ActionExecutor:
             record.update({"router": router_name, "method": resolved})
             session = self._session(action)
             session_id = self._session_id(session, action)
+
+            if not force and self._waiting(action, router):
+                record.update({"status": "skipped", "pending": True,
+                               "reason": "wykonane - czeka na nowy odczyt",
+                               "duration_ms": 0})
+                self.bump("pending")
+                records.append(record)
+                continue
 
             if self._is_dead(action.username, session_id):
                 record.update({"status": "skipped",
@@ -428,6 +492,7 @@ class ActionExecutor:
                             code in DEAD_CODES
                             or any(marker in text for marker in DEAD_MARKERS)):
                         self._mark_dead(action.username, session_id, code)
+                        self._mark_done(action, gone=True)
                         record["status"] = "skipped"
                         record["reason"] = ("dead session: NAK %s"
                                             % (code or "503/201"))
@@ -446,6 +511,7 @@ class ActionExecutor:
             status = record.get("status")
             if status == "ok":
                 self._mark_cooldown(action)
+                self._mark_done(action, gone=action.kind != "coa")
                 self.bump("ok")
             elif status == "skipped":
                 self.bump("skipped")

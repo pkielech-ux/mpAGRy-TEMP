@@ -127,6 +127,9 @@ class SessionCache(_Base):
 
         return len(current_ips)
 
+    def remove(self, ip):
+        return self.r.hdel(self.key("cache", "sessions"), str(ip))
+
     def all(self) -> dict:
         raw = self.r.hgetall(self.key("cache", "sessions")) or {}
         result = {}

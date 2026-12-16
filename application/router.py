@@ -697,6 +697,9 @@ class Router:
         for start in range(0, len(commands), batch_size):
             batch = commands[start:start + batch_size]
             chunks = []
+            # ostatnie slowo przed "verbose": nazwa interfejsu lub CID
+            targets = ", ".join(c.split(" verbose")[0].split()[-1] for c in batch)
+            batch_started = time.time()
 
             try:
                 if len(batch) > 1:
@@ -718,10 +721,19 @@ class Router:
                     chunks.append(self.send_command(batch[0]))
             except Exception as exc:
                 errors.append(str(exc))
+                self.logger.display(
+                    "e3", "%s %d/%d %s: blad: %s (%.1fs)"
+                    % (total_label, done + len(errors), len(commands),
+                       targets, exc, time.time() - batch_started),
+                    self.name,
+                )
                 continue
 
+            found = 0
             for chunk in chunks:
                 parsed = parse_access_users(chunk)
+                found += len(parsed) + sum(
+                    len(items) for items in parsed.duplicates.values())
                 for name, params in parsed.items():
                     self._merge_user(combined, name, params)
                 for name, duplicates in parsed.duplicates.items():
@@ -729,6 +741,13 @@ class Router:
                         self._merge_user(combined, name, params)
 
             done += len(batch)
+            self.logger.display(
+                "2v", "%s %3d/%d  %-32s %6d sesji %6.2f MB %5.1fs"
+                % (total_label, done + len(errors), len(commands), targets,
+                   found, sum(len(c) for c in chunks) / 1048576.0,
+                   time.time() - batch_started),
+                self.name,
+            )
             if done >= next_log or done >= len(commands):
                 elapsed = max(0.1, time.time() - started)
                 self.logger.display(
@@ -800,18 +819,36 @@ class Router:
         if source in ("auto", "telemetry", "gnmi"):
             users = self._telemetry_clients()
             if users is not None:
+                self._data_started = users.read_started
                 return users
 
             if source == "telemetry":
                 return AccessUsers()
 
-            self.logger.display(
-                "e3",
-                "gNMI: pierwszy odczyt jeszcze trwa - czekam",
-                self.name,
-            )
+        store = self.telemetry_store
+        if (username is not None or store is None
+                or not store.is_managed(self.name)):
+            return self._ssh_access_users(username)
 
-        return self._ssh_access_users(username)
+        # Do czasu pierwszej probki gNMI trzymamy migawke z SSH; nowy odczyt
+        # SSH dopiero gdy starsza niz access_telemetry_max_age.
+        last = getattr(self, "_ssh_snapshot", None)
+        if last and time.time() - last[1] < self.access_telemetry_max_age:
+            self.logger.display(
+                "2v", "gNMI: brak probki - uzywam odczytu SSH (wiek %.0fs)"
+                % (time.time() - last[1]), self.name,
+            )
+            self._data_started = last[0]
+            return last[2]
+
+        started = time.time()
+        try:
+            users = self._ssh_access_users()
+            self._ssh_snapshot = (started, time.time(), users)
+            self._data_started = started
+            return users
+        finally:
+            store.ssh_done(self.name).set()
 
     def _ssh_access_users(self, username=None):
         if username is not None:
@@ -1149,6 +1186,7 @@ class RouterPool:
     """Pula huawei (gNMI/SSH) + accel (telnet), z cache ostatnich odczytow."""
 
     def __init__(self, config, logger=None, telemetry_store=None):
+        self.tracker = None     # filtr sesji rozlaczonych (ActionExecutor)
         self.logger = logger or Logger()
         self.routers = []
         self._last = {}
@@ -1287,7 +1325,10 @@ class RouterPool:
                 continue
 
             try:
+                read_at = time.time()
+                router._data_started = None
                 part = router.read_clients(client_cls, ip6_network)
+                router.data_ts = router._data_started or read_at
 
                 previous_clients = self._last.get(router.name) or {}
 
@@ -1356,6 +1397,9 @@ class RouterPool:
                         router.close()
                     except Exception:
                         pass
+
+        if self.tracker is not None:
+            clients = self.tracker(clients)
 
         if skipped:
             self.logger.display(

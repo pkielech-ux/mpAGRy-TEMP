@@ -357,7 +357,7 @@ class PPP:
             )
             status = result.get("status", "error")
 
-            if status == "reported":
+            if status == "reported" or result.get("pending"):
                 continue
 
             level = (
