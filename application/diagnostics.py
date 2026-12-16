@@ -511,9 +511,10 @@ class Diagnostics:
                 pass
 
     def _sessions(self):
-        """Zwraca sesje z cache."""
+        """Zwraca sesje z cache (bez pełnego RAW)."""
         try:
-            return self.ctx.cache.all() or {}
+            cache = self.ctx.cache
+            return getattr(cache, "snapshot", cache.all)() or {}
         except Exception as exc:
             self._log("exception", "cache: %s" % exc)
             return {}
@@ -637,11 +638,25 @@ class Diagnostics:
                 found.append(session)
         return found
 
+    def _full_session(self, session):
+        """Zwraca sesję z pełnym RAW prosto z Redisa, jeśli cache to umożliwia."""
+        getter = getattr(self.ctx.cache, "get", None)
+        if callable(getter) and session.get("pppoe_ip"):
+            try:
+                return getter(session["pppoe_ip"]) or session
+            except Exception as exc:
+                self._log("exception", "cache: %s" % exc)
+        return session
+
     def _match_ident(self, ident):
         """Zwraca sesje o dokładnie podanym IP albo loginie."""
         ident = str(ident or "").strip().lower()
         if not ident:
             return []
+        if _is_ip(ident):
+            found = self._sessions().get(ident)
+            if isinstance(found, dict):
+                return [found]
         exact_ip = [
             session for session in self._match("ip", ident)
             if str(session.get("pppoe_ip") or "").lower() == ident
@@ -1248,6 +1263,7 @@ class Diagnostics:
 
         result["found"] = True
         for session in sessions:
+            session = self._full_session(session)
             client = self._to_client(session)
             uptime = _hms_to_seconds(getattr(client, "uptime", None))
             since = self._login_since(uptime, days)
@@ -1651,6 +1667,13 @@ class Diagnostics:
         now = time.time()
         req_days = int(days or self.timeline_days)
         notes = []
+        timings = []
+        mark = [time.time()]
+
+        def step(name):
+            """Zapisuje czas etapu do logu diagnostycznego."""
+            timings.append("%s %.2fs" % (name, time.time() - mark[0]))
+            mark[0] = time.time()
 
         shown_days = req_days
         hist = self._radacct(ident, days=req_days, limit=2000)
@@ -1668,8 +1691,10 @@ class Diagnostics:
         if error:
             notes.append("radacct: %s" % error)
 
+        step("radacct")
         sessions = self._match_ident(ident)
         client = self._to_client(sessions[0]) if sessions else None
+        step("cache")
         login = client.username if client else (
             hist[0].get("username") if hist else None
         )
@@ -1678,6 +1703,8 @@ class Diagnostics:
         # Dane obejmują całe sesje, a wykres tylko wybrane okno.
         window_from = now - shown_days * 86400
         uptime = _hms_to_seconds(getattr(client, "uptime", None)) if client else None
+        connected = now - uptime if uptime else None
+        data_from = min(window_from, connected - LOGIN_MARGIN) if connected else window_from
 
         def bar(from_ts, to_ts, label, kind, meta=None):
             """Buduje pojedynczy odcinek osi czasu."""
@@ -1746,11 +1773,14 @@ class Diagnostics:
         store = getattr(self.ctx, "history", None)
         if login and store is not None:
             try:
+                # Przy długim oknie baza łączy próbki o tych samych wartościach.
                 samples = store.series(
-                    login, since=window_from - 3600, limit=50000) or []
+                    login, since=data_from - 3600, limit=50000,
+                    bucket=int((now - data_from) // 3000)) or []
             except Exception as exc:
                 self._log("exception", "history: %s" % exc)
         samples.sort(key=lambda sample: sample.get("ts") or 0)
+        step("historia")
         if not samples and not hist:
             notes.append("brak próbek historii MPAGR, pojawią się po kilku cyklach poll")
 
@@ -1773,10 +1803,16 @@ class Diagnostics:
                 output.append(current)
             attr = {"ip6": "pppoe_ip6", "ip6dp": "pppoe_ip6_dp"}.get(field, field)
             value = getattr(client, attr, None) if client else None
-            if not output and value and uptime:
-                output.append(
-                    bar(now - uptime, now, str(value), kind, {"source": "cache"}))
-            return output
+            if value and connected:
+                if not output:
+                    output.append(
+                        bar(connected, now, str(value), kind, {"source": "cache"}))
+                elif attr.startswith("pppoe_ip6") and output[0]["label"] == str(value) \
+                        and output[0]["from_ts"] > connected:
+                    # Prefiks sesji obowiązuje od zalogowania, także sprzed próbek.
+                    output[0]["from_ts"] = float(connected)
+                    output[0]["from"] = _iso(connected)
+            return [item for item in output if item["to_ts"] > window_from]
 
         nat_bars = []
         if ip:
@@ -1799,6 +1835,7 @@ class Diagnostics:
                     )
                 )
 
+        step("nat444")
         nat1n_bars = []
         if ip:
             for row in self._call("nat1n_actual", ip, limit=200) or []:
@@ -1832,6 +1869,9 @@ class Diagnostics:
                 "zmian IPv4 w oknie: %s (unikalnych adresów: %s)"
                 % (summary["ip_changes"], summary["unique_ips"])
             )
+
+        step("nat1n")
+        self._log("debug", "timeline %s (%s dni): %s" % (ident, req_days, ", ".join(timings)))
 
         return {
             "ident": str(ident),
@@ -2014,6 +2054,62 @@ class Diagnostics:
             ],
         )
 
+    def terminate_many(self, logins, router=None, method="auto", dry_run=None,
+                       reason="bulk", progress=None):
+        """Rozłącza listę loginów jedną serią: po routerach, w jednej sesji na router.
+
+        Sesje są wyszukiwane raz, po dokładnym loginie. progress(login, rekord)
+        jest wywoływane po każdej rozłączanej sesji.
+        """
+        from .compare import Action
+
+        method = self._method(method)
+        router_name = self.router_name(router) or router
+        wanted = {str(login).strip().lower(): str(login).strip() for login in logins}
+        found = {}
+        for session in self._sessions().values():
+            key = str(session.get("username") or "").lower()
+            if key in wanted and (
+                    not router_name or str(session.get("router") or "").lower()
+                    == str(router_name).lower()):
+                found.setdefault(key, []).append(session)
+
+        results, actions = [], []
+        for key, login in wanted.items():
+            if key not in found:
+                record = {"login": login, "username": login, "ip": "",
+                          "method": method, "status": "not_found",
+                          "error": "brak sesji w cache"}
+                results.append(record)
+                if progress:
+                    progress(login, record)
+                continue
+            for session in found[key]:
+                actions.append(Action(
+                    "disconnect", session.get("username"), session.get("pppoe_ip"),
+                    session.get("router"), reason,
+                    session_id=session.get("session_id")))
+
+        dry = ((getattr(self.ctx, "cfg", {}) or {}).get("dry_run")
+               if dry_run is None else bool(dry_run))
+        executor = getattr(self.ctx, "executor", None)
+        if dry or executor is None:
+            done = [{"login": action.username, "username": action.username,
+                     "ip": action.ip, "router": action.router, "method": method,
+                     "status": "skipped",
+                     "reason": "dry_run" if dry else "brak executora"}
+                    for action in actions]
+            if progress:
+                for record in done:
+                    progress(record["login"], record)
+        else:
+            done = executor.execute_all(
+                actions, force=True, method=method, limit=len(actions),
+                progress=(lambda record: progress(
+                    record.get("login") or record.get("username"), record))
+                if progress else None) or []
+        return results + done
+
     def terminate(self, field="login", match=None, router=None, method="auto",
                   force=False, dry_run=None, reason="diagnostics", **kwargs):
         """Rozłącza sesje spełniające kryterium, z limitem liczby i trybem dry_run."""
@@ -2025,6 +2121,12 @@ class Diagnostics:
         router_resolved = self.router_name(router) or router
         notes = []
         targets = self._match(field, match, router_resolved)
+        if field in ("login", "username") and len(targets) > 1:
+            # Pełny login nie może rozłączyć innych, które go tylko zawierają.
+            wanted = str(match).strip().lower()
+            exact = [item for item in targets
+                     if str(item.get("username") or "").lower() == wanted]
+            targets = exact or targets
 
         if field == "router" and not bool(
                 (getattr(self.ctx, "cfg", {}) or {})

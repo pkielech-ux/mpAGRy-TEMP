@@ -210,6 +210,11 @@ button.chip.sel{color:var(--fg);border-color:var(--acc);background:#10233f}
 .band.blk .dl,.band.blk .ul{color:var(--err)}
 .rowacts{display:flex;flex-wrap:nowrap;gap:3px;justify-content:center}
 .hs{margin-right:2px}
+.loader{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:40;display:flex;flex-direction:column;align-items:center;gap:12px;padding:22px 30px;border:1px solid var(--bd);border-radius:12px;background:rgba(22,27,34,.94);box-shadow:0 10px 40px rgba(0,0,0,.5);color:var(--dim);pointer-events:none;opacity:0;animation:loader-in .2s ease .15s forwards}
+.loader i{width:44px;height:44px;border-radius:50%;border:4px solid #21304a;border-top-color:var(--acc);animation:loader-spin .8s linear infinite}
+@keyframes loader-spin{to{transform:rotate(360deg)}}
+@keyframes loader-in{to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.loader i{animation-duration:2.4s}}
 </style></head><body>
 <header>
   <b>MPAGR</b>
@@ -271,6 +276,9 @@ const ICON={
   telnet:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v12H4z"/><path d="m7 21 3-4M17 21l-3-4"/><path d="m8 10 2 2-2 2M13 14h3"/></svg>',
   time:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
 };
+
+/* Kółko ładowania na środku ekranu; znika, gdy wynik zastąpi zawartość. */
+const loader=text=>`<div class="loader" role="status"><i></i><span>${text||'ładowanie…'}</span></div>`;
 
 /* HTTP */
 async function api(path,opts){
@@ -886,7 +894,7 @@ function routerOptions(){
 
 const views={
   stats: async el=>{
-    el.innerHTML='<p class="dim">ładowanie statystyk…</p>';
+    el.innerHTML=loader('ładowanie statystyk…');
     const d=await api('/diag/stats');
     if(CURRENT_VIEW==='stats') drawStats(el,d);
   },
@@ -1000,6 +1008,14 @@ const views={
       <input id="d" type="number" value="${window._ui.timeline_days}" min="1" max="120" style="width:74px">
       <button class="go">rysuj</button></form><div id="out"></div>`;
     $('#fz').onsubmit=runTimeline;
+    const mark=()=>el.querySelectorAll('#zoom button').forEach(
+      b=>b.classList.toggle('sel',b.dataset.d===$('#d').value));
+    el.querySelectorAll('#zoom button').forEach(b=>b.onclick=()=>{
+      $('#d').value=b.dataset.d; mark();
+      if($('#id').value.trim()) runTimeline(null);
+    });
+    $('#d').oninput=mark;
+    mark();
   },
 
   nat444: async el=>{
@@ -1093,8 +1109,11 @@ async function runShow(ev){
   const rw=$('#rw');
   if(rw&&rw.value.trim()) q.set('router',rw.value.trim());
 
+  const auto=$('#auto')&&$('#auto').checked;
   if(!out.innerHTML||!out.querySelector('table')){
-    out.innerHTML='<p class="dim">ładowanie…</p>';
+    out.innerHTML=loader('ładowanie sesji…');
+  }else if(!auto){
+    out.insertAdjacentHTML('afterbegin',loader('ładowanie sesji…'));
   }
 
   try{
@@ -1270,7 +1289,9 @@ async function runClient(ev){
     include_raw: $('#raw') ? String($('#raw').checked) : 'false'
   });
 
-  output.innerHTML='<p class="dim">Ładowanie diagnostyki…</p>';
+  output.innerHTML=loader('ładowanie diagnostyki…');
+  if($('#act')) $('#act').innerHTML='';
+  if($('#gr')) $('#gr').innerHTML='';
   try{
     const data=await api('/diag/client/'+encodeURIComponent(ident)+'?'+q.toString());
     output.innerHTML='';
@@ -1310,7 +1331,7 @@ async function runClient(ev){
 
 async function runTimeline(ev){
   if(ev&&ev.preventDefault) ev.preventDefault();
-  const out=$('#out'); out.innerHTML='<p class="dim">rysowanie…</p>';
+  const out=$('#out'); out.innerHTML=loader('rysowanie osi czasu…');
   try{
     const d=await api('/diag/timeline/'+encodeURIComponent($('#id').value.trim())+'?days='+$('#d').value);
     out.innerHTML=`<h3>Timeline: ${esc(d.login||d.ident)}${d.ip?(' ('+esc(d.ip)+')'):''} — ${d.days} dni</h3>`;
@@ -1379,7 +1400,7 @@ async function runNat(ev){
   if(ev&&ev.preventDefault) ev.preventDefault();
   const out=$('#out'); if(!out) return false;
   const mode=($('#nmode')&&$('#nmode').value)||'client';
-  out.innerHTML='<p class="dim">ładowanie…</p>';
+  out.innerHTML=loader('szukanie w NAT444…');
   try{
     if(mode==='client'){
       const ip=($('#ip').value||'').trim();
@@ -1453,7 +1474,7 @@ function drawActions(){
 
 async function runActions(ev){
   if(ev&&ev.preventDefault) ev.preventDefault();
-  const out=$('#out'); out.innerHTML='<p class="dim">ładowanie…</p>';
+  const out=$('#out'); out.innerHTML=loader('ładowanie akcji…');
   try{
     window._actions=(await api('/actions?limit=500')).actions||[];
     drawActions();
@@ -1480,7 +1501,7 @@ async function runLogs(ev){
     pattern:$('#lp') ? $('#lp').value.trim() : '',
     limit:'20000'
   });
-  out.innerHTML='<p class="dim">wyszukiwanie logów…</p>';
+  out.innerHTML=loader('wyszukiwanie logów…');
 
   try{
     const data=await api('/logs/search?'+query.toString());

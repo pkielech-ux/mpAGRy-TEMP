@@ -10,6 +10,7 @@ Routery accel-ppp obsługuje AccelRouter (telnet).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ipaddress
 import queue
 import re
@@ -1082,30 +1083,57 @@ class Router:
 
     def cut_access_user(self, username, terminate=None):
         """Rozłącza sesje użytkownika poleceniem 'cut access-user'."""
-        if not SAFE_USERNAME_RE.match(str(username)):
-            raise ValueError(
-                "Niedozwolone znaki w nazwie użytkownika: %r" % username
-            )
+        with self.cut_batch(terminate) as cut:
+            return cut(username)
+
+    @contextlib.contextmanager
+    def cut_batch(self, terminate=None):
+        """Udostępnia funkcję cut(login) dla wielu rozłączeń w jednej sesji SSH.
+
+        Polecenia wejścia do widoku AAA są wysyłane raz, przed pierwszym cięciem,
+        a polecenia wyjścia po ostatnim.
+        """
         cfg = terminate or self.terminate_config or self.TERMINATE_DEFAULT
         enter = cfg.get("enter") or self.TERMINATE_DEFAULT["enter"]
         template = cfg.get("command") or self.TERMINATE_DEFAULT["command"]
         leave = cfg.get("leave") or self.TERMINATE_DEFAULT["leave"]
-        command = template.format(username=username)
+        state = {"entered": False}
 
-        steps, raw = [], ""
-        try:
-            for step in enter:
-                self.send_command(step)
-                steps.append(step)
-            raw = self.send_command(command)
+        def cut(username):
+            """Rozłącza jeden login i zwraca wynik."""
+            if not SAFE_USERNAME_RE.match(str(username)):
+                raise ValueError(
+                    "Niedozwolone znaki w nazwie użytkownika: %r" % username
+                )
+            command = template.format(username=username)
+            steps = []
+            try:
+                if not state["entered"]:
+                    state["entered"] = True
+                    for step in enter:
+                        self.send_command(step)
+                        steps.append(step)
+                raw = self.send_command(command)
+            except Exception:
+                # Po zerwaniu połączenia widok trzeba wybrać od nowa.
+                state["entered"] = False
+                raise
             steps.append(command)
-        finally:
-            for step in leave:
-                try:
-                    self.send_command(step)
-                except Exception:
-                    pass
+            return self._cut_result(raw, steps)
 
+        with self._lock:
+            try:
+                yield cut
+            finally:
+                if state["entered"]:
+                    for step in leave:
+                        try:
+                            self.send_command(step)
+                        except Exception:
+                            pass
+
+    def _cut_result(self, raw, steps):
+        """Ocenia odpowiedź urządzenia na 'cut access-user'."""
         count = None
         match = re.search(r"Totally,\s*(\d+)\s+user", raw or "", re.I)
         if match:

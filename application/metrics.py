@@ -140,7 +140,7 @@ def collect(ctx, config=None):
     add(prefix + "_up", [([], 1)])
 
     try:
-        sessions = ctx.cache.all() or {}
+        sessions = getattr(ctx.cache, "snapshot", ctx.cache.all)() or {}
     except Exception:
         sessions = {}
     add(prefix + "_cache_sessions", [([], len(sessions))])

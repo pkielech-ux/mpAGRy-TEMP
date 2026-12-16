@@ -703,6 +703,7 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `missing_guard` | enabled, max_actions 25, max_ratio 0.3 | A | ochrona przed masowym disconnect |
 | `queues.max_per_loop` | 100 | A | limit akcji w cyklu |
 | `disconnect.method` | auto | A | auto, telnet, ssh, radius |
+| `disconnect.pause_ms` | 100 | A | przerwa między kolejnymi rozłączeniami w serii (ms) |
 | `actions_via_queue` | false | R | nieodczytywany |
 | `disconnect_missing` | - | D | zastąpione przez orphan_policy |
 | `allow_router_terminate`, `terminate_command` | - | R | nieużywane |
@@ -806,7 +807,9 @@ curl -s -H "X-API-Key: $KEY" $URL/diff | jq '.ignored_stats, .ignored[:10]'
 
 Profile blokady: `pppoe.block_profiles` (domyślnie 64/64 i 32/32). Grupy blokad: `pppoe.block_groups` (domyślnie `pppoe-deny`). Oznaczenia są na liście sesji (w konsoli shell w kolumnie `uwagi`), w karcie klienta i w statystykach (Top 10, lista „Klienci w blokadzie”). Klient bez aktywnej sesji ma w karcie czerwony pasek `OFFLINE`, a sesja bez limitu czasu (4294967295 s) pokazuje „brak limitu”.
 
-Okna czasowe `dni` obejmują wszystko, co w tym czasie trwało: sesje radacct i wpisy NAT444 nadal aktywne oraz zakończone w oknie, także rozpoczęte wcześniej. W karcie klienta, gdy sesja jest starsza niż wybrana liczba dni, radacct i NAT444 są pobierane od chwili zalogowania (minus 5 minut). Oś czasu pokazuje wybrane okno, a odcinki zachowują rzeczywisty początek. NAT444 można wyszukać po adresie IP klienta albo po loginie; przy loginie z adresu brane są tylko wpisy jego sesji.
+Okna czasowe `dni` obejmują wszystko, co w tym czasie trwało: sesje radacct i wpisy NAT444 nadal aktywne oraz zakończone w oknie, także rozpoczęte wcześniej. W karcie klienta, gdy sesja jest starsza niż wybrana liczba dni, radacct i NAT444 są pobierane od chwili zalogowania (minus 5 minut). Oś czasu pokazuje wybrane okno, a odcinki zachowują rzeczywisty początek. NAT444 można wyszukać po adresie IP klienta albo po loginie; przy loginie z adresu brane są tylko wpisy jego sesji. Puste wpisy `nat444log` (bez `NATPublicAddress`) są pomijane.
+
+Rozłączenia zbiorcze idą jedną serią: sesje są wyszukiwane raz, pogrupowane po routerach, z przerwą `pause_ms` między kolejnymi. Telnet (accel) i SSH (NE8000) używają jednej sesji na router; przy SSH polecenia wejścia do widoku AAA są wysyłane raz na serię. Limit `max_per_loop` nie dotyczy rozłączeń zleconych ręcznie listą loginów. Widoki i akcje korzystają z kopii sesji w pamięci procesu (bez RAW), odświeżanej po każdej zmianie cache w Redisie.
 
 Widok `actions` filtruje akcje na OK, błędy i pominięte; pominięte są domyślnie ukryte. Liczniki w górnym pasku to ostatni cykl porównania: zmiany prędkości (CoA), rozłączenia, różnice bez akcji (`ignored`), klienci z bazy bez sesji (`missing_db`) i sesje spoza bazy (`orphaned`).
 

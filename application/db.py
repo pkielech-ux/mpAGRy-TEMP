@@ -713,7 +713,8 @@ class DB:
         sql = ("SELECT AcctSessionId, FramedIPAddress, NATPublicAddress, NATStartPort, "
                "NATEndPort, NATStartTime, NATStopTime, NATUpdateTime "
                "FROM nat444log WHERE FramedIPAddress = %s "
-               "AND (NATStopTime IS NULL OR NATStopTime >= %s)")
+               "AND (NATStopTime IS NULL OR NATStopTime >= %s) "
+               "AND NATPublicAddress <> ''")
         params = [str(ip), since]
         if active_only:
             sql += " AND NATStopTime IS NULL"
@@ -730,7 +731,8 @@ class DB:
         """Zwraca przypisania NAT444 dla Acct-Session-Id."""
         sql = ("SELECT AcctSessionId, FramedIPAddress, NATPublicAddress, NATStartPort, "
                "NATEndPort, NATStartTime, NATStopTime, NATUpdateTime "
-               "FROM nat444log WHERE AcctSessionId = %s ORDER BY NATStartTime DESC LIMIT %s")
+               "FROM nat444log WHERE AcctSessionId = %s AND NATPublicAddress <> '' "
+               "ORDER BY NATStartTime DESC LIMIT %s")
         try:
             rows = self.conn("radius").query_dict(sql, (str(session_id), int(limit))) or []
         except Exception as exc:

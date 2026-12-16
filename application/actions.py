@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import time
 
 from .client import extract_session_id
@@ -41,6 +42,8 @@ class ActionExecutor:
         self.default_method = str((cfg.get("disconnect") or {}).get("method")
                                   or "auto").lower()
         self.dead_ttl = int(cfg.get("dead_session_ttl", DEAD_TTL))
+        # Przerwa między kolejnymi rozłączeniami w jednej serii.
+        self.pause = max(0, int((cfg.get("disconnect") or {}).get("pause_ms", 100))) / 1000.0
         self.counters = {}
         self._dead = {}
 
@@ -216,8 +219,13 @@ class ActionExecutor:
         record.setdefault("duration_ms", int((time.time() - started) * 1000))
         return record
 
-    def execute_all(self, actions, force=False, method=None):
-        """Wykonuje akcje pogrupowane po routerach; wyniki są w kolejności wejściowej."""
+    def execute_all(self, actions, force=False, method=None, limit=None,
+                    progress=None):
+        """Wykonuje akcje pogrupowane po routerach; wyniki są w kolejności wejściowej.
+
+        limit zastępuje max_per_loop (zlecenia ręczne), a progress(rekord) jest
+        wywoływane po każdej wykonanej akcji.
+        """
         actions = list(actions or [])
         if not actions:
             return []
@@ -258,12 +266,13 @@ class ActionExecutor:
                 order.append(router_key)
             groups[router_key]["items"].append((index, action))
 
+        max_actions = self.max_per_loop if limit is None else int(limit)
         remaining = []
         for router_key in order:
             group = groups[router_key]
             items = group["items"]
-            if len(remaining) + len(items) > self.max_per_loop:
-                allowed = max(0, self.max_per_loop - len(remaining))
+            if len(remaining) + len(items) > max_actions:
+                allowed = max(0, max_actions - len(remaining))
                 for index, action in items[allowed:]:
                     results[index] = {**action.to_dict(), "status": "skipped",
                                       "reason": "przekroczony limit max_per_loop",
@@ -275,7 +284,7 @@ class ActionExecutor:
                 items = items[:allowed]
                 if items:
                     self.logger.display("e1", "liczbę akcji ograniczono do limitu max_per_loop=%s"
-                                        % self.max_per_loop, "ACTION")
+                                        % max_actions, "ACTION")
             remaining.extend((index, action, group["router"], group["router_name"])
                              for index, action in items)
 
@@ -294,7 +303,7 @@ class ActionExecutor:
             try:
                 group_results = list(self._run_group(
                     group["router"], [a for _, a in group_items],
-                    force=force, method=method) or [])
+                    force=force, method=method, progress=progress) or [])
             except Exception as exc:
                 self.logger.log("exception", "execute_all %s: %s"
                                 % (group["router_name"] or "-", exc), "ACTION")
@@ -326,7 +335,7 @@ class ActionExecutor:
                                   "duration_ms": 0}
         return results
 
-    def _run_group(self, router, actions, force=False, method=None):
+    def _run_group(self, router, actions, force=False, method=None, progress=None):
         """Wykonuje akcje dla jednego routera i zwraca ich rekordy."""
         if not actions:
             return []
@@ -408,14 +417,24 @@ class ActionExecutor:
             if not sessions:
                 return records
 
-            try:
-                bulk = router.terminate_batch(sessions, reason=actions[0].reason) or []
-            except Exception as exc:
-                error = "%s: %s" % (type(exc).__name__, exc)
-                bulk = [{"username": s["username"], "login": s["username"],
-                         "ip": s["pppoe_ip"], "router": router_name,
-                         "method": "telnet", "status": "error", "error": error}
-                        for s in sessions]
+            router.pause = self.pause
+            size = max(1, int(getattr(router, "max_batch", 0) or len(sessions)))
+            bulk = []
+            for start_at in range(0, len(sessions), size):
+                chunk = sessions[start_at:start_at + size]
+                try:
+                    done = list(router.terminate_batch(
+                        chunk, reason=actions[0].reason) or [])
+                except Exception as exc:
+                    error = "%s: %s" % (type(exc).__name__, exc)
+                    done = [{"username": s["username"], "login": s["username"],
+                             "ip": s["pppoe_ip"], "router": router_name,
+                             "method": "telnet", "status": "error", "error": error}
+                            for s in chunk]
+                missing = len(chunk) - len(done)
+                done += [{"status": "error", "error": "brak wyniku terminate_batch"}
+                         ] * max(0, missing)
+                bulk.extend(done[:len(chunk)])
 
             for index, action in enumerate(eligible):
                 result = (bulk[index] if index < len(bulk) and isinstance(bulk[index], dict)
@@ -438,7 +457,30 @@ class ActionExecutor:
                 if record.get("status") != "reported":
                     self._store(record)
                 records.append(record)
+            if progress:
+                for record in records:
+                    progress(record)
             return records
+
+        # SSH: jedna sesja i jedno wejście do widoku AAA dla całej serii.
+        batch = (router.cut_batch()
+                 if resolved == "ssh" and len(actions) > 1
+                 and hasattr(router, "cut_batch") else None)
+        with batch if batch is not None else contextlib.nullcontext() as cut:
+            self._run_each(router, router_name, resolved, actions, force,
+                           cut, records, progress)
+        return records
+
+    def _run_each(self, router, router_name, resolved, actions, force, cut,
+                  records, progress):
+        """Wysyła kolejno akcje RADIUS lub SSH z krótką przerwą między nimi."""
+        sent = False
+
+        def keep(record):
+            """Dopisuje rekord i zgłasza postęp."""
+            records.append(record)
+            if progress:
+                progress(record)
 
         for action in actions:
             started = time.time()
@@ -452,7 +494,7 @@ class ActionExecutor:
                                "reason": "wykonane, oczekuje na nowy odczyt",
                                "duration_ms": 0})
                 self.bump("pending")
-                records.append(record)
+                keep(record)
                 continue
 
             if self._is_dead(action.username, session_id):
@@ -462,21 +504,25 @@ class ActionExecutor:
                 self.bump("dead_skip")
                 self.logger.display("1v", "%s %s@%s: pominięto, sesja nie istnieje"
                                     % (action.kind, action.username, action.ip), "ACTION")
-                records.append(record)
+                keep(record)
                 continue
 
             if not force and self._cooled(action):
                 record.update({"status": "skipped", "reason": "cooldown",
                                "duration_ms": int((time.time() - started) * 1000)})
                 self.bump("cooldown")
-                records.append(record)
+                keep(record)
                 continue
+
+            if sent and self.pause:
+                time.sleep(self.pause)
+            sent = True
 
             try:
                 if resolved == "ssh":
                     if router is None:
                         raise RuntimeError("brak routera do SSH cut")
-                    out = router.cut_access_user(action.username) or {}
+                    out = (cut or router.cut_access_user)(action.username) or {}
                     record.update({"status": out.get("status", "error"),
                                    "cut": out.get("cut"),
                                    "output": out.get("output"),
@@ -534,8 +580,7 @@ class ActionExecutor:
                                    " [%s]" % record["error"] if record.get("error") else ""),
                                 "ACTION")
             self._store(record)
-            records.append(record)
-        return records
+            keep(record)
 
     def _store(self, record):
         """Dopisuje rekord do ActionLog."""

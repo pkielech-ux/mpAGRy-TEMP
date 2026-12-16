@@ -278,7 +278,7 @@ def create_app(app_ctx) -> FastAPI:
         if login:
             found = [{**s, "raw": {}} for s in cache.by_login(login)]
             return {"count": len(found), "sessions": found[:limit]}
-        items = list(cache.all().values())
+        items = list((cache.all() if include_raw else cache.snapshot()).values())
         if router:
             items = [s for s in items if str(s.get("router")) == router]
         items.sort(key=lambda s: s.get("pppoe_ip") or "")

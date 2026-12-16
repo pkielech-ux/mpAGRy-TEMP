@@ -231,114 +231,68 @@ class MPAGR:
             raise ValueError("brak loginów do rozłączenia")
 
         job_id = str(payload.get("_job_id") or "").strip()
-        results = []
+        counts = {"done": 0, "failed": 0}
 
-        # Postęp zaczyna się od zera, bez odczytu starego cache.
-        if job_id:
+        def report(status, current=None):
+            """Zapisuje bieżące liczniki zadania."""
+            done = min(counts["done"], len(logins))
+            failed = min(counts["failed"], done)
             self._bulk_progress(
-                job_id,
-                status="running",
-                total=len(logins),
-                done=0,
-                ok=0,
-                failed=0,
-                current=logins[0],
-                current_index=0,
+                job_id, status=status, total=len(logins), done=done,
+                ok=done - failed, failed=failed, current=current,
+                current_index=done)
+
+        def progress(login, record):
+            """Liczy wynik jednej sesji."""
+            counts["done"] += 1
+            if str(record.get("status") or "") not in ("ok", "reported"):
+                counts["failed"] += 1
+            report("running", current=login)
+
+        report("running", current=logins[0])
+        try:
+            rows = self.diag.terminate_many(
+                logins,
+                router=payload.get("router"),
+                method=payload.get("method", "auto"),
+                dry_run=payload.get("dry_run"),
+                reason=payload.get("reason") or "bulk-web",
+                progress=progress,
             )
+        except Exception as exc:
+            self.logger.log("exception", "bulk %s: %s" % (job_id, exc), "JOBS")
+            rows = [{"login": login, "username": login, "ip": "", "status": "error",
+                     "error": "%s: %s" % (type(exc).__name__, exc)}
+                    for login in logins]
 
-        for index, login in enumerate(logins, start=1):
-            if job_id:
-                self._bulk_progress(
-                    job_id,
-                    status="running",
-                    total=len(logins),
-                    done=index - 1,
-                    current=login,
-                    current_index=index,
-                )
-
-            try:
-                result = self.diag.terminate(
-                    "login",
-                    login,
-                    payload.get("router"),
-                    method=payload.get("method", "auto"),
-                    force=True,
-                    dry_run=payload.get("dry_run"),
-                    reason=payload.get("reason") or "bulk-web",
-                )
-            except Exception as exc:
-                result = {
-                    "status": "error",
-                    "results": [{
-                        "login": login,
-                        "username": login,
-                        "ip": "",
-                        "status": "error",
-                        "error": "%s: %s" % (type(exc).__name__, exc),
-                    }],
-                }
-
-            results.append({
-                "login": login,
-                "result": result,
-            })
-
-            # Postęp jest zapisywany po każdej sesji.
-            if job_id:
-                self._bulk_progress(
-                    job_id,
-                    status="running",
-                    total=len(logins),
-                    done=index,
-                    current=login,
-                    current_index=index,
-                    results=results,
-                )
-
-        rows = [
-            row
-            for item in results
-            for row in ((item.get("result") or {}).get("results") or [])
-        ]
-        failed_rows = [
-            row for row in rows
+        failed_logins = {
+            str(row.get("login") or row.get("username") or "").lower()
+            for row in rows
             if str(row.get("status") or "") not in ("ok", "reported")
-        ]
-
-        # Gdy brak wierszy wyniku, błąd ustala się na podstawie statusu loginu.
-        if not rows:
-            failed_rows = [
-                item for item in results
-                if str((item.get("result") or {}).get("status") or "") == "error"
-            ]
-
-        ok_count = len(logins) - len(failed_rows)
+        }
+        failed = len(failed_logins)
+        ok_count = max(0, len(logins) - failed)
         status = "error" if ok_count == 0 else (
-            "done_with_errors" if failed_rows else "ok"
-        )
+            "done_with_errors" if failed else "ok")
 
-        if job_id:
-            self._bulk_progress(
-                job_id,
-                status="done" if not failed_rows else status,
-                total=len(logins),
-                done=len(logins),
-                ok=ok_count,
-                failed=len(failed_rows),
-                current=None,
-                current_index=len(logins),
-                results=results,
-            )
+        self._bulk_progress(
+            job_id,
+            status="done" if not failed else status,
+            total=len(logins),
+            done=len(logins),
+            ok=ok_count,
+            failed=failed,
+            current=None,
+            current_index=len(logins),
+        )
 
         return {
             "status": status,
             "count": len(logins),
             "ok": ok_count,
-            "failed": len(failed_rows),
+            "failed": failed,
             "method": payload.get("method", "auto"),
             "results": rows,
-            "items": results,
         }
 
     def _bulk_progress(self, job_id, status, total, done,

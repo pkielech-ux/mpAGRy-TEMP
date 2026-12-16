@@ -590,7 +590,9 @@ class AccelRouter:
             return results
         try:
             with self.client() as accel:
-                for session in sessions:
+                for number, session in enumerate(sessions):
+                    if number:
+                        time.sleep(getattr(self, "pause", 0.1))
                     iface = str(session.get("iface") or session.get("ifname") or "")
                     username = str(session.get("username") or "")
                     if self.terminate_prefer == "username" or not iface:

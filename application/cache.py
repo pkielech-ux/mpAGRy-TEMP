@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from uuid import uuid4
 from datetime import datetime
@@ -89,8 +90,57 @@ class StateStore(_Base):
         return result
 
 
+# Klucze RAW potrzebne po odczycie z cache (interfejs nadrzędny i identyfikator sesji).
+LIGHT_RAW_KEYS = (
+    "inbound-if", "inbound_if", "access-interface", "access_interface",
+    "User access interface", "interface", "access-user-basic-info", "basic",
+    "_session_id",
+)
+
+
+def light_session(session):
+    """Zwraca sesję bez RAW poza kluczami z LIGHT_RAW_KEYS."""
+    raw = session.get("raw")
+    if not isinstance(raw, dict):
+        return session
+    return {**session, "raw": {key: raw[key] for key in LIGHT_RAW_KEYS if key in raw}}
+
+
 class SessionCache(_Base):
-    """Aktualne sesje PPPoE z routerów: hash ip -> json."""
+    """Aktualne sesje PPPoE z routerów: hash ip -> json.
+
+    snapshot() trzyma w pamięci procesu sesje bez RAW, żeby widoki i akcje nie
+    parsowały przy każdym zapytaniu dziesiątek tysięcy rekordów z Redisa.
+    Ważność kopii wyznacza licznik wersji w Redisie.
+    """
+
+    def __init__(self, client, prefix="mpagr"):
+        """Zapamiętuje klienta Redis; kopia w pamięci powstaje przy pierwszym użyciu."""
+        super().__init__(client, prefix)
+        self._memo = None           # (wersja, {ip: sesja})
+        self._memo_lock = threading.Lock()
+
+    def _version(self):
+        """Zwraca licznik wersji danych."""
+        return int(self.r.get(self.key("cache", "sessions_ver")) or 0)
+
+    def _bump(self):
+        """Zwiększa licznik wersji danych i zwraca nową wartość."""
+        return int(self.r.incr(self.key("cache", "sessions_ver")))
+
+    def snapshot(self) -> dict:
+        """Zwraca sesje bez pełnego RAW; wynik jest wspólny i tylko do odczytu."""
+        version = self._version()
+        memo = self._memo
+        if memo is not None and memo[0] == version:
+            return memo[1]
+        with self._memo_lock:
+            memo = self._memo
+            if memo is not None and memo[0] == version:
+                return memo[1]
+            data = {ip: light_session(item) for ip, item in self.all().items()}
+            self._memo = (version, data)
+            return data
 
     def put_many(self, clients: dict, meta: dict | None = None,
                  include_raw: bool = True):
@@ -138,11 +188,26 @@ class SessionCache(_Base):
                 json.dumps(meta, default=str),
             )
 
+        # Kopia w pamięci powstaje od razu z zapisanych danych, więc pierwsze
+        # zapytanie po odczycie nie czeka na parsowanie z Redisa.
+        fresh = {ip: light_session(json.loads(value)) for ip, value in serialized}
+        with self._memo_lock:
+            self._memo = (self._bump(), fresh)
+
         return len(current_ips)
 
     def remove(self, ip):
         """Usuwa sesję o podanym IP."""
-        return self.r.hdel(self.key("cache", "sessions"), str(ip))
+        removed = self.r.hdel(self.key("cache", "sessions"), str(ip))
+        if removed:
+            with self._memo_lock:
+                version = self._bump()
+                memo = self._memo
+                if memo is not None and memo[0] == version - 1:
+                    data = dict(memo[1])
+                    data.pop(str(ip), None)
+                    self._memo = (version, data)
+        return removed
 
     def all(self) -> dict:
         """Zwraca wszystkie sesje jako mapę IP na słownik."""
@@ -168,7 +233,8 @@ class SessionCache(_Base):
     def by_login(self, login):
         """Zwraca sesje podanego loginu."""
         login = str(login).lower()
-        return [s for s in self.all().values() if str(s.get("username", "")).lower() == login]
+        return [s for s in self.snapshot().values()
+                if str(s.get("username", "")).lower() == login]
 
     def count(self) -> int:
         """Zwraca liczbę sesji w cache."""
@@ -195,6 +261,7 @@ class SessionCache(_Base):
     def clear(self):
         """Czyści cache sesji."""
         self.r.delete(self.key("cache", "sessions"))
+        self._bump()
 
 
 class ActionLog(_Base):
@@ -256,7 +323,7 @@ class HistoryStore(_Base):
         """Nie zapisuje niczego i zwraca 0; metoda zachowana dla zgodności interfejsu."""
         return 0
 
-    def series(self, login, since=None, limit=None) -> list:
+    def series(self, login, since=None, limit=None, bucket=0) -> list:
         """Zwraca serię czasową loginu z tabeli historii (history_db).
 
         Kolumna pppoe_ip jest zwracana jako ip, ip6_dp jako ip6dp, a ts jako znacznik
@@ -271,13 +338,27 @@ class HistoryStore(_Base):
             "%Y-%m-%d %H:%M:%S"
         ) if since_ts else "1970-01-01 00:00:00"
 
-        sql = (
-            "SELECT ts, pppoe_ip, ip6, ip6_dp, band, state, router, uptime, "
-            "rx_bytes, tx_bytes "
-            "FROM " + self.table + " "
-            "WHERE login = %s AND ts >= %s "
-            "ORDER BY ts ASC LIMIT %s"
-        )
+        bucket = int(bucket or 0)
+        if bucket > 60:
+            # Jeden wiersz na przedział czasu i zestaw wartości.
+            sql = (
+                "SELECT MIN(ts) AS ts, pppoe_ip, ip6, ip6_dp, band, state, router, "
+                "MAX(uptime) AS uptime, MAX(rx_bytes) AS rx_bytes, "
+                "MAX(tx_bytes) AS tx_bytes "
+                "FROM " + self.table + " "
+                "WHERE login = %s AND ts >= %s "
+                "GROUP BY FLOOR(UNIX_TIMESTAMP(ts) / " + str(bucket) + "), "
+                "pppoe_ip, ip6, ip6_dp, band, state, router "
+                "ORDER BY ts ASC LIMIT %s"
+            )
+        else:
+            sql = (
+                "SELECT ts, pppoe_ip, ip6, ip6_dp, band, state, router, uptime, "
+                "rx_bytes, tx_bytes "
+                "FROM " + self.table + " "
+                "WHERE login = %s AND ts >= %s "
+                "ORDER BY ts ASC LIMIT %s"
+            )
 
         try:
             rows = self.db.conn(self.database).query_dict(
