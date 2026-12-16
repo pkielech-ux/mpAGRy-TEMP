@@ -1,14 +1,14 @@
-"""Porownanie stanu PPPoE: router/telemetria (actual) <-> baza (desired).
+"""Porównanie stanu PPPoE na routerach (actual) ze stanem w bazie (desired).
 
-Reguly:
- * band -> CoA (rowniez zablokowanie i odblokowanie klienta)
- * IPv4/IPv6/IPv6-PD/user -> Disconnect
- * pusty IPv6 lub /0 -> nie jest traktowany jak inna adresacja i NIE wywoluje
-   rozlaczenia; pozostale pola nadal sa porownywane
- * brak IPv6 po jednej ze stron -> pomijamy tylko to pole, nigdy cala sesje
+Reguły:
+ * zmiana band: CoA (także przy zablokowaniu i odblokowaniu klienta),
+ * zmiana IPv4, IPv6, IPv6-PD lub loginu: Disconnect,
+ * pusty IPv6 lub prefiks /0 nie jest traktowany jak inna adresacja i nie
+   powoduje rozłączenia; pozostałe pola nadal są porównywane,
+ * brak IPv6 po jednej ze stron pomija tylko to pole, nie całą sesję.
 
-Dane techniczne (timestamps, liczniki, RAW, grupy routerow, nazwy zrodel)
-nie biora udzialu w porownaniu.
+Dane techniczne (znaczniki czasu, liczniki, RAW, grupy routerów, nazwy źródeł)
+nie biorą udziału w porównaniu.
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ FIELD_RE = re.compile(r"root\['([^']+)'\]")
 
 @dataclass
 class Action:
+    """Opisuje pojedynczą akcję do wykonania na sesji (CoA lub Disconnect)."""
     kind: str
     username: str
     ip: str
@@ -37,6 +38,7 @@ class Action:
     sources: list = field(default_factory=list)
 
     def to_dict(self):
+        """Zwraca akcję jako słownik bez pól old, new i sources."""
         return {
             "kind": self.kind,
             "username": self.username,
@@ -49,6 +51,7 @@ class Action:
         }
 
     def __repr__(self):
+        """Zwraca krótki opis akcji do celów diagnostycznych."""
         return "<Action %s %s@%s (%s)>" % (
             self.kind,
             self.username,
@@ -58,7 +61,9 @@ class Action:
 
 
 class Diff:
+    """Przechowuje wynik porównania: akcje, zmiany, pominięcia i sesje bez pary."""
     def __init__(self):
+        """Tworzy pusty wynik porównania."""
         self.actions: list[Action] = []
         self.changed: list[dict] = []
         self.ignored: list[dict] = []
@@ -70,6 +75,7 @@ class Diff:
         self._action_keys = set()
 
     def add(self, action: Action):
+        """Dodaje akcję, o ile identyczna nie została już dodana."""
         key = (
             action.kind,
             str(action.router or "").lower(),
@@ -83,6 +89,7 @@ class Diff:
             self.actions.append(action)
 
     def to_dict(self):
+        """Zwraca wynik porównania jako słownik; listy changed i ignored są obcięte do 200 pozycji."""
         return {
             "ts": time.time(),
             "orphan_policy": self.orphan_policy,
@@ -96,6 +103,7 @@ class Diff:
         }
 
     def summary(self):
+        """Zwraca jednowierszowe podsumowanie liczników porównania."""
         coa = sum(1 for a in self.actions if a.kind == "coa")
         disconnect = sum(1 for a in self.actions if a.kind == "disconnect")
         suffix = (
@@ -116,7 +124,9 @@ class Diff:
 
 
 class Comparator:
+    """Porównuje sesje z routerów z bazą i wyznacza akcje."""
     def __init__(self, config: dict, logger=None):
+        """Wczytuje reguły porównania i zabezpieczenia z sekcji pppoe konfiguracji."""
         self.config = config or {}
         self.logger = logger or Logger()
         cfg = (config or {}).get("pppoe") or {}
@@ -149,6 +159,7 @@ class Comparator:
 
     @staticmethod
     def _deepdiff():
+        """Zwraca klasę DeepDiff lub zgłasza RuntimeError, gdy biblioteka nie jest zainstalowana."""
         try:
             from deepdiff import DeepDiff
             return DeepDiff
@@ -159,12 +170,14 @@ class Comparator:
 
     @staticmethod
     def _text(value):
+        """Zwraca wartość jako tekst bez dopisku w nawiasie."""
         if value is None:
             return ""
         return str(value).split("(", 1)[0].strip()
 
     @classmethod
     def _norm4(cls, value):
+        """Zwraca znormalizowany adres IPv4 bez maski albo None."""
         text = cls._text(value).split("/", 1)[0]
         if not text:
             return None
@@ -175,7 +188,7 @@ class Comparator:
 
     @classmethod
     def _norm6(cls, value):
-        """Zwraca siec IPv6 albo None dla pustki, :: i kazdego /0."""
+        """Zwraca sieć IPv6 albo None dla pustej wartości, :: i każdego prefiksu /0."""
         text = cls._text(value).lower()
         if text in ("", "-", "none", "n/a", "null"):
             return None
@@ -192,6 +205,7 @@ class Comparator:
 
     @classmethod
     def _norm_band(cls, value):
+        """Sprowadza band do postaci "down/up" z liczbami całkowitymi."""
         text = cls._text(value)
         if not text:
             return None
@@ -206,6 +220,7 @@ class Comparator:
 
     @staticmethod
     def _band_pair(value):
+        """Rozdziela band na parę (down, up) albo (None, None)."""
         try:
             down, up = str(value).split("/", 1)
             return int(float(down)), int(float(up))
@@ -214,6 +229,7 @@ class Comparator:
 
     @staticmethod
     def _session_id(client):
+        """Zwraca identyfikator sesji z pól klienta lub z danych RAW."""
         for name in ("session_id", "acct_session_id"):
             value = getattr(client, name, None)
             if value:
@@ -232,7 +248,7 @@ class Comparator:
         return None
 
     def _business(self, client):
-        """Tylko dane wplywajace na decyzje; zadnych metadanych."""
+        """Zwraca tylko pola wpływające na decyzję, bez metadanych."""
         return {
             "username": str(
                 getattr(client, "username", "") or ""
@@ -252,6 +268,7 @@ class Comparator:
         }
 
     def _canonical(self, clients):
+        """Indeksuje klientów znormalizowanym adresem IPv4."""
         result = {}
         for key, client in (clients or {}).items():
             ip = self._norm4(
@@ -263,6 +280,7 @@ class Comparator:
 
     @staticmethod
     def _login_index(clients):
+        """Buduje mapę: login na listę adresów IP."""
         result = {}
         for ip, client in clients.items():
             login = str(
@@ -273,6 +291,11 @@ class Comparator:
         return result
 
     def compare(self, actual, desired, allow_missing=True):
+        """Porównuje sesje z routerów z bazą i zwraca obiekt Diff.
+
+        allow_missing=False oznacza niepełne dane wejściowe: sesje bez odpowiednika
+        w bazie nie są wtedy rozłączane.
+        """
         diff = Diff()
         diff.orphan_policy = self.orphan_policy
 
@@ -283,7 +306,7 @@ class Comparator:
         actual_left = set(actual) - set(desired)
         desired_left = set(desired) - set(actual)
 
-        # Zmiana IPv4: laczymy po unikalnym loginie, zanim policzymy sieroty.
+        # Zmiana IPv4: sesje łączone po unikalnym loginie przed wyznaczeniem sesji bez pary.
         actual_logins = self._login_index(actual)
         desired_logins = self._login_index(desired)
         moved = []
@@ -325,7 +348,7 @@ class Comparator:
         if actual_left:
             if not allow_missing:
                 diff.blocked_reason = (
-                    "niepelne dane (router/zrodlo) - bez akcji dla sierot"
+                    "niepełne dane (router lub źródło): sesje bez odpowiednika w bazie nie będą rozłączane"
                 )
             elif self.orphan_policy == "report":
                 diff.reported_orphans = diff.orphaned[:200]
@@ -337,7 +360,7 @@ class Comparator:
                 )
                 if self.guard_enabled and (too_many or too_large):
                     diff.blocked_reason = (
-                        "guard: %s sierot z %s sesji"
+                        "blokada bezpieczeństwa: sesji bez odpowiednika w bazie: %s, wszystkich sesji: %s"
                         % (len(actual_left), len(actual))
                     )
                 else:
@@ -348,11 +371,11 @@ class Comparator:
                             getattr(client, "username", ""),
                             ip,
                             getattr(client, "router", None),
-                            "sesja nie wystepuje w zrodlach DB",
+                            "sesja nie występuje w bazie danych",
                             session_id=self._session_id(client),
                         ))
 
-        # W bazie, ale offline na routerze: tylko informacja.
+        # Klienci z bazy bez sesji na routerze: tylko informacja.
         for ip in sorted(desired_left):
             client = desired[ip]
             diff.missing.append({
@@ -361,7 +384,7 @@ class Comparator:
                 "src": getattr(client, "src", None),
             })
 
-        # Disconnect wygrywa z CoA dla tego samego IP.
+        # Przy Disconnect dla danego IP akcja CoA jest usuwana.
         disconnected = {
             action.ip
             for action in diff.actions
@@ -378,6 +401,7 @@ class Comparator:
         return diff
 
     def _compare_pair(self, ip, old, new, diff):
+        """Porównuje jedną parę sesji i dopisuje do diff akcję lub powód pominięcia."""
         left = self._business(old)
         right = self._business(new)
 
@@ -424,13 +448,13 @@ class Comparator:
         }
         diff.changed.append(item)
 
-        # IPv4: zawsze Disconnect; nawet gdy jednoczesnie zmienia sie band.
+        # Zmiana IPv4 zawsze wymaga Disconnect, także przy jednoczesnej zmianie band.
         if "pppoe_ip" in fields:
             self._disconnect(old, new, ip, "zmiana pppoe_ip", diff)
             return
 
-        # IPv6 tylko gdy OBIE strony maja realna wartosc.
-        # Pustka / /0 po dowolnej stronie jest neutralna i nie blokuje band.
+        # IPv6 porównywane tylko, gdy obie strony mają wartość.
+        # Pusta wartość lub /0 po dowolnej stronie nie blokuje porównania band.
         for name in ("pppoe_ip6", "pppoe_ip6_dp"):
             if name not in fields or name not in self.reconnect_on:
                 continue
@@ -457,13 +481,13 @@ class Comparator:
             self._disconnect(old, new, ip, "zmiana username", diff)
             return
 
-        # Zmiana band: obejmuje rowniez blokade i odblokowanie.
+        # Zmiana band obejmuje również blokadę i odblokowanie.
         if "band" in fields and right["band"]:
             down, up = self._band_pair(right["band"])
             if down is None or up is None:
                 diff.ignored.append({
                     **item,
-                    "reason": "nieprawidlowa wartosc band",
+                    "reason": "nieprawidłowa wartość band",
                 })
                 return
 
@@ -475,7 +499,7 @@ class Comparator:
             ):
                 diff.ignored.append({
                     **item,
-                    "reason": "young session (%ss)" % uptime,
+                    "reason": "zbyt krótki czas sesji (%s s)" % uptime,
                 })
                 return
 
@@ -497,16 +521,17 @@ class Comparator:
 
         diff.ignored.append({
             **item,
-            "reason": "zmiana nieobjeta akcja",
+            "reason": "zmiana nieobjęta akcją",
         })
 
     def _disconnect(self, old, new, ip, reason, diff):
+        """Dodaje akcję Disconnect, chyba że sesja jest młodsza niż min_uptime."""
         uptime = getattr(old, "uptime", None)
         if uptime is not None and uptime < self.min_uptime:
             diff.ignored.append({
                 "ip": ip,
                 "username": getattr(new, "username", ""),
-                "reason": "young session (%ss < %ss)" % (
+                "reason": "zbyt krótki czas sesji (%s s, wymagane %s s)" % (
                     uptime,
                     self.min_uptime,
                 ),

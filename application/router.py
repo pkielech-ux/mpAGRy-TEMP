@@ -1,11 +1,11 @@
-"""Huawei NE8000: gNMI -> SSH (bulk / interface / cid) + RouterPool.
+"""Routery Huawei NE8000 (gNMI i SSH) oraz pula RouterPool.
 
-Kolejnosc:
-  1. gNMI/telemetria,
-  2. SSH interface (fallback),
-  3. SSH bulk (jesli brief nie da interfejsow).
+Źródła danych o sesjach w kolejności użycia:
+  1. telemetria gNMI,
+  2. SSH: 'display access-user' po aktywnych interfejsach,
+  3. SSH: po numerach CID, gdy brak aktywnych interfejsów.
 
-Dla accel uzywany jest AccelRouter (telnet).
+Routery accel-ppp obsługuje AccelRouter (telnet).
 """
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ IFACE_TOKEN_RE = re.compile(
 
 
 def normalize_huawei_interface(value):
-    """VE0/1/2.2925 -> Virtual-Ethernet0/1/2.2925; reszta bez zmian."""
+    """Rozwija skróconą nazwę interfejsu, np. VE0/1/2.2925 do Virtual-Ethernet0/1/2.2925."""
     text = str(value or "").strip()
     if not text:
         return text
@@ -71,6 +71,7 @@ def normalize_huawei_interface(value):
 
 
 def split_kv(line):
+    """Dzieli wiersz 'klucz : wartość' po pierwszym dwukropku poza nawiasami."""
     depth = 0
     for index, char in enumerate(line):
         if char == "(":
@@ -83,6 +84,7 @@ def split_kv(line):
 
 
 def _clean(value):
+    """Usuwa dopisek w nawiasach i zwraca None dla pustej wartości."""
     if value is None:
         return None
     text = SUFFIX_RE.sub("", str(value)).strip()
@@ -90,6 +92,7 @@ def _clean(value):
 
 
 def _int(value):
+    """Zwraca początkową liczbę całkowitą z wartości lub None."""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -99,6 +102,7 @@ def _int(value):
 
 
 def _counter(params, key):
+    """Zwraca licznik parametru; obsługuje pary (high,low), słowniki i liczby."""
     value = (params or {}).get(key)
     if value is None:
         return 0
@@ -128,6 +132,7 @@ def _counter(params, key):
 
 
 def _hms_to_seconds(value):
+    """Zamienia czas 'godziny:minuty:sekundy' na sekundy lub zwraca None."""
     if value is None:
         return None
     try:
@@ -140,31 +145,37 @@ def _hms_to_seconds(value):
 
 
 class AccessUsers(dict):
-    """{login: {parametr: wartosc} + duplikaty sesji tego samego loginu."""
+    """Sesje: login i parametry oraz duplikaty sesji tego samego loginu."""
 
     def __init__(self):
+        """Tworzy pusty zbiór sesji."""
         super().__init__()
         self.duplicates = {}
 
     def get_param(self, username, param, default=None):
+        """Zwraca parametr sesji podanego użytkownika lub wartość domyślną."""
         return self.get(username, {}).get(param, default)
 
     def column(self, param):
+        """Zwraca słownik login: wartość wskazanego parametru."""
         return {user: values.get(param) for user, values in self.items()}
 
     def find(self, param, value):
+        """Zwraca loginy, których parametr ma podaną wartość."""
         return [
             user for user, values in self.items()
             if values.get(param) == value
         ]
 
     def parameters(self):
+        """Zwraca nazwy wszystkich parametrów występujących w sesjach."""
         names = {}
         for values in self.values():
             names.update(dict.fromkeys(values))
         return list(names)
 
     def param_list(self):
+        """Zwraca listę parametrów wszystkich sesji wraz z duplikatami."""
         result = []
         for name, values in self.items():
             result.append(values)
@@ -173,7 +184,7 @@ class AccessUsers(dict):
 
 
 def parse_access_users(raw) -> AccessUsers:
-    """Parsuje 'display access-user ... verbose [nop]' i 'user-id N'."""
+    """Parsuje wynik 'display access-user ... verbose [nop]' i 'user-id N'."""
     sessions = []
     current = None
     owners = None
@@ -234,15 +245,10 @@ def parse_access_users(raw) -> AccessUsers:
 
 
 def parse_pppoe_brief(raw):
-    """CID + unikalne interfejsy z krotkiej tabeli PPPoE.
+    """Zwraca CID, unikalne interfejsy i liczbę użytkowników z krótkiej tabeli PPPoE.
 
-    Format jest tolerancyjny na rozne wersje NE8000 i na rekordy wielowierszowe:
-      CID username
-      interface
-      ipv4
-      ipv6
-      mac
-      vlan
+    Obsługuje różne wersje NE8000 i rekordy wielowierszowe w układzie:
+    CID i login, interfejs, IPv4, IPv6, MAC, VLAN.
     """
     cids = []
     ifaces = []
@@ -290,7 +296,7 @@ def parse_pppoe_brief(raw):
             seen_cids.add(cid)
             cids.append(cid)
 
-        # Interfejs moze byc w tym samym wierszu albo w kolejnych.
+        # Interfejs może być w tym samym wierszu albo w kolejnych.
         for token in tokens[2:]:
             if IFACE_TOKEN_RE.match(token):
                 iface = normalize_huawei_interface(token)
@@ -303,12 +309,12 @@ def parse_pppoe_brief(raw):
 
 
 def parse_pppoe_brief_cids(raw):
-    """Alias zgodnosciowy dla starszych wersji kodu."""
+    """Alias parse_pppoe_brief zachowany dla zgodności ze starszym kodem."""
     return parse_pppoe_brief(raw)
 
 
 def parse_cid_table(raw):
-    """Parsuje 'The used CID table are :' z 'display access-user'."""
+    """Zwraca numery CID z sekcji 'The used CID table are' polecenia 'display access-user'."""
     collecting = False
     parts = []
     for line in (raw or "").splitlines():
@@ -344,8 +350,10 @@ def parse_cid_table(raw):
 
 
 class Router:
+    """Router Huawei NE8000 odczytywany przez gNMI lub SSH."""
     def __init__(self, name, host, port=22, username=None, password=None,
                  key_file=None, timeout=30, command_timeout=300, logger=None):
+        """Zapamiętuje parametry połączenia i ustawienia domyślne routera."""
         self.name = name
         self.app_config = {}
         self.host = host
@@ -391,6 +399,7 @@ class Router:
     @classmethod
     def from_config(cls, name, cfg, logger=None, raw_exclude=(),
                     telemetry_store=None, default_fetch_mode="auto"):
+        """Tworzy router na podstawie wpisu z konfiguracji."""
         router = cls(
             name=name,
             host=cfg.get("host"),
@@ -448,6 +457,7 @@ class Router:
         return router
 
     def _clone_worker(self):
+        """Tworzy kopię routera z osobnym połączeniem SSH."""
         worker = Router(
             name=self.name,
             host=self.host,
@@ -471,6 +481,7 @@ class Router:
         return worker
 
     def connect(self):
+        """Otwiera powłokę SSH i wyłącza stronicowanie."""
         self._client = paramiko.SSHClient()
         self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         self._client.connect(
@@ -494,6 +505,7 @@ class Router:
         return self
 
     def close(self):
+        """Zamyka połączenie SSH."""
         with self._lock:
             for obj in (self._chan, self._client):
                 try:
@@ -505,23 +517,28 @@ class Router:
             self._prompt_name = None
 
     def __enter__(self):
+        """Otwiera połączenie na wejściu do bloku with."""
         return self.connect()
 
     def __exit__(self, *exc):
+        """Zamyka połączenie na wyjściu z bloku with."""
         self.close()
 
     def alive(self):
+        """Sprawdza, czy sesja SSH jest aktywna."""
         if not self._chan or not self._client:
             return False
         transport = self._client.get_transport()
         return bool(transport and transport.is_active())
 
     def _ensure(self):
+        """Łączy ponownie, gdy sesja SSH nie jest aktywna."""
         if not self.alive():
             self.close()
             self.connect()
 
     def _prompt_counter_regex(self):
+        """Zwraca wzorzec do liczenia znaków zachęty."""
         if self._prompt_name:
             return re.compile(
                 r"(?:^|[\r\n])[<\[]" + re.escape(self._prompt_name) + r"[>\]]"
@@ -529,6 +546,7 @@ class Router:
         return PROMPT_ANY_RE
 
     def _recv_chunk(self, wait_timeout):
+        """Odbiera porcję danych z kanału lub zwraca None po upływie czasu."""
         self._chan.settimeout(wait_timeout)
         try:
             chunk = self._chan.recv(65535)
@@ -536,15 +554,17 @@ class Router:
             return None
         if not chunk:
             raise ConnectionError(
-                "%s: polaczenie SSH zamkniete przez urzadzenie" % self.name
+                "%s: urządzenie zamknęło połączenie SSH" % self.name
             )
         return chunk
 
     def _read_until_prompt(self, timeout):
+        """Odbiera dane do pojawienia się znaku zachęty."""
         from .huawei_access import read_until_prompt
         return read_until_prompt(self._chan, timeout, self.logger, self.name)
 
     def _read_until_n_prompts(self, count, timeout):
+        """Odbiera dane do pojawienia się podanej liczby znaków zachęty."""
         buffer = ""
         deadline = time.time() + float(timeout)
         prompt_rx = self._prompt_counter_regex()
@@ -552,7 +572,7 @@ class Router:
             remaining = deadline - time.time()
             if remaining <= 0:
                 raise TimeoutError(
-                    "%s: brak %d promptow w %ss" % (self.name, count, timeout)
+                    "%s: nie otrzymano %d znaków zachęty w %ss" % (self.name, count, timeout)
                 )
             chunk = self._recv_chunk(min(0.25, remaining))
             if chunk is None:
@@ -565,12 +585,14 @@ class Router:
                 return buffer
 
     def send_command(self, command, timeout=None):
+        """Wysyła polecenie i zwraca jego wynik."""
         with self._lock:
             self._ensure()
             self._chan.send(command + "\n")
             return self._read_until_prompt(timeout or self.command_timeout)
 
     def send_commands_batch(self, commands, timeout=None):
+        """Wysyła kilka poleceń naraz i zwraca ich łączny wynik."""
         if not commands:
             return ""
         if len(commands) == 1:
@@ -584,7 +606,7 @@ class Router:
             )
 
     def _telemetry_clients(self):
-        """Zwraca AccessUsers z gNMI, NIE gotowe ClientPPPoE."""
+        """Zwraca sesje z gNMI jako AccessUsers (nie ClientPPPoE) lub None, gdy brak świeżych danych."""
         store = self.telemetry_store
         if store is None:
             try:
@@ -623,7 +645,7 @@ class Router:
         return users
 
     def _collect_cids_list(self):
-        """Zwraca CID i interfejsy z brief PPPoE oraz brief DHCP."""
+        """Zwraca CID i interfejsy z krótkich tabel PPPoE i DHCP."""
         if self.cid_source != "summary":
             all_cids = []
             all_ifaces = []
@@ -642,7 +664,7 @@ class Router:
 
                 self.logger.display(
                     "2v",
-                    "brief %s: %d CID, %d interfejsow (Total=%s)"
+                    "brief %s: %d CID, %d interfejsów (Total=%s)"
                     % (
                         user_type,
                         len(cids),
@@ -668,6 +690,7 @@ class Router:
         return cids, []
 
     def _merge_user(self, target, name, params):
+        """Dodaje sesję do wyniku, o ile pasuje do filtru typu."""
         from .client import normalize_access_type
 
         if self.cid_filter_type:
@@ -684,6 +707,7 @@ class Router:
 
 
     def _run_queue_workers(self, commands, total_label):
+        """Wykonuje kolejno polecenia (partiami) i scala sesje z ich wyników."""
         combined = AccessUsers()
         if not commands:
             return combined
@@ -697,7 +721,7 @@ class Router:
         for start in range(0, len(commands), batch_size):
             batch = commands[start:start + batch_size]
             chunks = []
-            # ostatnie slowo przed "verbose": nazwa interfejsu lub CID
+            # Ostatnie słowo przed "verbose" to nazwa interfejsu lub CID.
             targets = ", ".join(c.split(" verbose")[0].split()[-1] for c in batch)
             batch_started = time.time()
 
@@ -712,7 +736,7 @@ class Router:
                         )
                     except Exception as exc:
                         self.logger.display(
-                            "e3", "batch=%d fallback->1 (%s)"
+                            "e3", "błąd dla partii %d poleceń, ponawianie pojedynczo (%s)"
                             % (len(batch), exc), self.name,
                         )
                         for command in batch:
@@ -722,7 +746,7 @@ class Router:
             except Exception as exc:
                 errors.append(str(exc))
                 self.logger.display(
-                    "e3", "%s %d/%d %s: blad: %s (%.1fs)"
+                    "e3", "%s %d/%d %s: błąd: %s (%.1fs)"
                     % (total_label, done + len(errors), len(commands),
                        targets, exc, time.time() - batch_started),
                     self.name,
@@ -771,6 +795,7 @@ class Router:
         return combined
 
     def _fetch_cids_chunked(self):
+        """Odczytuje sesje osobno dla każdego CID."""
         cids, _ = self._collect_cids_list()
         if not cids:
             return AccessUsers()
@@ -780,6 +805,7 @@ class Router:
         )
 
     def _fetch_interfaces_chunked(self) -> AccessUsers:
+        """Odczytuje sesje po aktywnych interfejsach, a gdy ich brak, po CID."""
         raw = self.send_command(
             getattr(
                 self,
@@ -792,14 +818,14 @@ class Router:
         ifaces = parse_interface_brief_up(raw)
         self.logger.display(
             "2v",
-            "interface brief: %d aktywnych VE (index /2)" % len(ifaces),
+            "interface brief: %d aktywnych VE (indeks /2)" % len(ifaces),
             self.name,
         )
 
         if not ifaces:
             self.logger.display(
                 "e3",
-                "brak aktywnych VE /2 -> CID (bez bulk verbose)",
+                "brak aktywnych VE /2, odczyt po CID",
                 self.name,
             )
             return self._fetch_cids_chunked()
@@ -812,6 +838,7 @@ class Router:
 
 
     def display_access_users(self, username=None):
+        """Zwraca sesje routera z gNMI lub SSH, zależnie od access_source."""
         source = str(
             self.access_source or self.fetch_mode or "auto"
         ).lower()
@@ -830,12 +857,12 @@ class Router:
                 or not store.is_managed(self.name)):
             return self._ssh_access_users(username)
 
-        # Do czasu pierwszej probki gNMI trzymamy migawke z SSH; nowy odczyt
-        # SSH dopiero gdy starsza niz access_telemetry_max_age.
+        # Do czasu pierwszej próbki gNMI korzystamy z migawki SSH; nowy odczyt
+        # SSH następuje, gdy jest starsza niż access_telemetry_max_age.
         last = getattr(self, "_ssh_snapshot", None)
         if last and time.time() - last[1] < self.access_telemetry_max_age:
             self.logger.display(
-                "2v", "gNMI: brak probki - uzywam odczytu SSH (wiek %.0fs)"
+                "2v", "gNMI: brak próbki, używany odczyt SSH (wiek %.0fs)"
                 % (time.time() - last[1]), self.name,
             )
             self._data_started = last[0]
@@ -851,10 +878,11 @@ class Router:
             store.ssh_done(self.name).set()
 
     def _ssh_access_users(self, username=None):
+        """Odczytuje sesje przez SSH: jednego użytkownika albo wszystkie."""
         if username is not None:
             if not SAFE_USERNAME_RE.match(username):
                 raise ValueError(
-                    "Niedozwolone znaki w nazwie uzytkownika: %r" % username
+                    "Niedozwolone znaki w nazwie użytkownika: %r" % username
                 )
 
             merged = AccessUsers()
@@ -891,6 +919,7 @@ class Router:
 
 
     def to_pppoe_clients(self, users, client_cls=ClientPPPoE, ip6_network=None):
+        """Zamienia parametry sesji na słownik obiektów klientów według adresu IPv4."""
         ip6_network = ip6_network or norm_prefix
 
         sessions = []
@@ -921,7 +950,7 @@ class Router:
             if access_type not in ("pppoe", "ipoe"):
                 continue
 
-            # IP klienta moze byc puste w czesci rekordow (np. placeholder).
+            # Adres IP może być pusty w części rekordów.
             if not ip:
                 continue
 
@@ -1018,8 +1047,8 @@ class Router:
                         self.name,
                     )
 
-            # Po zapisaniu RAW normalizujemy klienta takze przy budowie
-            # nowego obiektu, a nie tylko przy odtwarzaniu go z cache.
+            # Po zapisaniu RAW normalizujemy klienta także przy budowie nowego
+            # obiektu, a nie tylko przy odtwarzaniu go z cache.
             backfill = getattr(tmp, "backfill_from_raw", None)
             if callable(backfill):
                 backfill()
@@ -1028,6 +1057,7 @@ class Router:
         return clients
 
     def read_clients(self, client_cls=ClientPPPoE, ip6_network=None):
+        """Odczytuje sesje routera i zwraca je jako obiekty klientów."""
         users = self.display_access_users()
         clients = self.to_pppoe_clients(
             users,
@@ -1046,9 +1076,10 @@ class Router:
     }
 
     def cut_access_user(self, username, terminate=None):
+        """Rozłącza sesje użytkownika poleceniem 'cut access-user'."""
         if not SAFE_USERNAME_RE.match(str(username)):
             raise ValueError(
-                "Niedozwolone znaki w nazwie uzytkownika: %r" % username
+                "Niedozwolone znaki w nazwie użytkownika: %r" % username
             )
         cfg = terminate or self.terminate_config or self.TERMINATE_DEFAULT
         enter = cfg.get("enter") or self.TERMINATE_DEFAULT["enter"]
@@ -1090,17 +1121,19 @@ class Router:
         }
         if status == "error":
             result["error"] = (
-                " | ".join(lines[-2:]) or "brak odpowiedzi urzadzenia"
+                " | ".join(lines[-2:]) or "brak odpowiedzi urządzenia"
             )
         return result
 
     def due(self, now=None):
+        """Sprawdza, czy minął czas na kolejne odpytanie routera."""
         if self.poll_interval <= 0:
             return True
         now = time.time() if now is None else float(now)
         return (now - (self.last_poll or 0.0)) >= self.poll_interval
 
     def status(self):
+        """Zwraca konfigurację i stan połączenia routera."""
         try:
             alive = bool(self.alive())
         except Exception:
@@ -1121,6 +1154,7 @@ class Router:
         }
 
     def terminate_batch(self, sessions, reason=""):
+        """Rozłącza podane sesje; w trybie monitor tylko je raportuje."""
         results = []
         if self.mode == "monitor":
             for session in sessions or []:
@@ -1128,10 +1162,10 @@ class Router:
                     session,
                     "reported",
                     method="ssh",
-                    reason="monitor: bez cut access-user",
+                    reason="tryb monitor: nie wykonano cut access-user",
                 ))
             self.logger.display(
-                "e3", "tryb monitor - pomijam cut access-user (%d)"
+                "e3", "tryb monitor: pominięto cut access-user (%d)"
                 % len(sessions or []), self.name,
             )
             return results
@@ -1140,7 +1174,7 @@ class Router:
             username = session.get("username")
             if not username:
                 results.append(self._result(
-                    session, "error", method="ssh", error="brak username",
+                    session, "error", method="ssh", error="brak loginu",
                 ))
                 continue
             try:
@@ -1162,6 +1196,7 @@ class Router:
 
     def _result(self, session, status, method="ssh", output=None, error=None,
                 reason=None, cut=None):
+        """Buduje wpis wyniku rozłączenia jednej sesji."""
         return {
             "login": session.get("username") or "",
             "username": session.get("username") or "",
@@ -1179,14 +1214,16 @@ class Router:
         }
 
     def __repr__(self):
+        """Zwraca krótki opis routera."""
         return "<Router %s %s:%s>" % (self.name, self.host, self.port)
 
 
 class RouterPool:
-    """Pula huawei (gNMI/SSH) + accel (telnet), z cache ostatnich odczytow."""
+    """Pula routerów Huawei i accel-ppp z pamięcią ostatnich odczytów."""
 
     def __init__(self, config, logger=None, telemetry_store=None):
-        self.tracker = None     # filtr sesji rozlaczonych (ActionExecutor)
+        """Tworzy routery na podstawie konfiguracji."""
+        self.tracker = None     # filtr rozłączonych sesji (ActionExecutor)
         self.logger = logger or Logger()
         self.routers = []
         self._last = {}
@@ -1224,9 +1261,10 @@ class RouterPool:
         self._add_accel(cfg, raw_exclude)
 
         if not self.routers:
-            self.logger.display("e1", "brak routerow w konfiguracji", "ROUTER")
+            self.logger.display("e1", "brak routerów w konfiguracji", "ROUTER")
 
     def _add_accel(self, cfg, raw_exclude):
+        """Dodaje routery accel-ppp z grup zdefiniowanych w sekcji accel."""
         accel_cfg = cfg.get("accel") or {}
         if not accel_cfg.get("enabled", False):
             return
@@ -1280,6 +1318,7 @@ class RouterPool:
                 known.add(name.lower())
 
     def get(self, name):
+        """Zwraca router o podanej nazwie (bez względu na wielkość liter) lub None."""
         if not name:
             return None
         target = str(name).strip().lower()
@@ -1289,12 +1328,14 @@ class RouterPool:
         return None
 
     def by_kind(self, kind):
+        """Zwraca routery podanego rodzaju."""
         return [
             router for router in self.routers
             if getattr(router, "kind", "") == kind
         ]
 
     def by_group(self, group):
+        """Zwraca routery podanej grupy."""
         wanted = str(group or "").lower()
         return [
             router for router in self.routers
@@ -1302,10 +1343,16 @@ class RouterPool:
         ]
 
     def names(self):
+        """Zwraca nazwy routerów."""
         return [router.name for router in self.routers]
 
     def collect(self, client_cls=ClientPPPoE, ip6_network=None, only=None,
                 force=False):
+        """Zbiera sesje z routerów i zwraca (klienci, routery z błędem).
+
+        Dla routera pominiętego z powodu poll_interval lub błędu używany jest
+        ostatni udany odczyt.
+        """
         clients, failed, skipped = {}, [], []
         now = time.time()
 
@@ -1341,12 +1388,12 @@ class RouterPool:
                     current_raw = dict(getattr(client, "raw", {}) or {})
                     current_raw_keys = set(current_raw)
 
-                    # Nowe wartosci maja pierwszenstwo, ale brakujace pola
-                    # sa uzupelniane z poprzedniego odczytu.
+                    # Nowe wartości mają pierwszeństwo, a brakujące pola
+                    # są uzupełniane z poprzedniego odczytu.
                     client.raw = {**previous_raw, **current_raw}
 
-                    # Brak realtime w nowym odczycie nie moze kasowac starego
-                    # pomiaru. Obecnosc zera jest natomiast poprawna wartoscia.
+                    # Brak prędkości bieżących w nowym odczycie nie może kasować starego
+                    # pomiaru. Zero jest natomiast poprawną wartością.
                     has_realtime = any(
                         str(key).startswith((
                             "Ipv4 Realtime speed",
@@ -1363,7 +1410,7 @@ class RouterPool:
                             getattr(previous, "rates", {}) or {}
                         )
 
-                    # Po scaleniu RAW ponownie wyznacz liczniki i realtime.
+                    # Po scaleniu RAW ponownie wyznaczamy liczniki i prędkości bieżące.
                     backfill = getattr(client, "backfill_from_raw", None)
                     if callable(backfill):
                         backfill()
@@ -1403,15 +1450,17 @@ class RouterPool:
 
         if skipped:
             self.logger.display(
-                "2v", "routery pominiete w tym cyklu: %s"
+                "2v", "routery pominięte w tym cyklu: %s"
                 % ", ".join(skipped), "ROUTER",
             )
         return clients, failed
 
     def poll_all(self, client_cls=ClientPPPoE, ip6_network=None):
+        """Odczytuje wszystkie routery z pominięciem poll_interval."""
         return self.collect(client_cls, ip6_network, force=True)
 
     def status(self):
+        """Zwraca stan wszystkich routerów."""
         result = []
         for router in self.routers:
             getter = getattr(router, "status", None)
@@ -1453,6 +1502,7 @@ class RouterPool:
         return result
 
     def close(self):
+        """Zamyka połączenia wszystkich routerów."""
         for router in self.routers:
             close = getattr(router, "close", None)
             if callable(close):
@@ -1463,9 +1513,10 @@ class RouterPool:
 
 
 def _main():
+    """Obsługuje wywołanie z wiersza poleceń: listę routerów lub test jednego."""
     parser = argparse.ArgumentParser(description="Huawei/accel router probe")
     parser.add_argument("--config", default="data/config.json")
-    parser.add_argument("--probe", metavar="NAME", help="nazwa routera z configu")
+    parser.add_argument("--probe", metavar="NAME", help="nazwa routera z konfiguracji")
     args = parser.parse_args()
 
     from .config import ConfigLoader
@@ -1484,7 +1535,7 @@ def _main():
                 "OK" if not info["last_error"] else "FAIL",
                 info["last_error"] or "-",
             ))
-        print("\nrouterow: %d, z bledem konfiguracji: %d" % (
+        print("\nrouterów: %d, z błędem konfiguracji: %d" % (
             len(pool.routers),
             sum(1 for item in pool.status() if item["last_error"]),
         ))
@@ -1497,7 +1548,7 @@ def _main():
     try:
         clients = router.read_clients()
     except Exception as exc:
-        print("%s: BLAD %s: %s" % (args.probe, type(exc).__name__, exc))
+        print("%s: BŁĄD %s: %s" % (args.probe, type(exc).__name__, exc))
         return 1
     print("%s: ok, %d sesji" % (args.probe, len(clients)))
     for ip in list(sorted(clients))[:3]:

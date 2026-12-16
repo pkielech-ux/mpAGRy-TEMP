@@ -1,9 +1,9 @@
-"""Logger MPAGR - zachowuje interfejs AGRy: display()/log(), plus przechwytywanie
-strumienia dla konsoli SSH (_console / _write / attach_console).
+"""Logger MPAGR: zapis do pliku, konsoli, pamięci i Redisa.
 
-    Log.display("p2", "OK compare LOW Level", None, "green")
-    Log.display("p2", messages="ok...", color="red")
+    Log.display("p2", "komunikat", None, "green")
     Log.log("exception", "opis", "TARGET")
+
+Konsolę można przekierować do sesji SSH (attach_console).
 """
 from __future__ import annotations
 
@@ -48,12 +48,13 @@ LEVELS = {
 
 
 class Logger:
-    """Singleton - stary kod tworzy Logger() w kazdym module i oczekuje jednego."""
+    """Jedna wspólna instancja loggera w procesie."""
 
     _instance = None
     _instance_lock = threading.Lock()
 
     def __new__(cls, *args, **kwargs):
+        """Zwraca istniejącą instancję albo tworzy ją."""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -63,6 +64,7 @@ class Logger:
         return cls._instance
 
     def __init__(self, config=None):
+        """Inicjuje logger lub zmienia jego konfigurację."""
         if getattr(self, "_initialized", False):
             if config:
                 self.configure(config)
@@ -78,21 +80,22 @@ class Logger:
         self._redis_key = None
         self._file_logger = None
         self.log_file = None
-        self._console = sys.stdout                      # v8: cel dla konsoli SSH
+        self._console = sys.stdout                      # cel wyjścia konsoli SSH
         self._setup_file(None)
         self.configure(config)
 
-    # ------------------------------------------------------------------ strumien
     def attach_console(self, stream):
-        """Przekierowanie konsoli (SSH) - pamietaj o detach_console()."""
+        """Przekierowuje konsolę do podanego strumienia."""
         self._console = stream or sys.stdout
         return self._console
 
     def detach_console(self):
+        """Przywraca konsolę na standardowe wyjście."""
         self._console = sys.stdout
         return self._console
 
     def _write(self, text):
+        """Pisze na konsolę, a w razie błędu na standardowe wyjście."""
         stream = getattr(self, "_console", None) or sys.stdout
         try:
             stream.write(text)
@@ -104,8 +107,8 @@ class Logger:
             except (AttributeError, ValueError, OSError):
                 pass
 
-    # ------------------------------------------------------------------ setup
     def _setup_file(self, cfg):
+        """Konfiguruje plik logu z rotacją."""
         cfg = cfg or {}
         log_dir = resolve(cfg.get("dir", "log"))
         try:
@@ -135,6 +138,7 @@ class Logger:
             self.log_file = None
 
     def configure(self, config):
+        """Stosuje sekcję "log" i flagę "verbose"."""
         if isinstance(config, dict):
             cfg = config.get("log", {}) or {}
             self.verbose = bool(config.get("verbose", False))
@@ -149,13 +153,17 @@ class Logger:
         return self
 
     def attach_redis(self, client, key="mpagr:log", limit=500):
+        """Włącza kopię ostatnich linii w Redisie."""
         self.redis = client
         self._redis_key = key
         self._redis_limit = int(limit)
         return self
 
-    # ------------------------------------------------------------------ logowanie
     def display(self, level="i", message=None, target=None, color=None, **kwargs):
+        """Loguje komunikat na danym poziomie.
+
+        Poziomy przeznaczone dla trybu szczegółowego są pomijane, gdy verbose=false.
+        """
         if message is None:
             message = kwargs.get("messages", kwargs.get("msg", ""))
         if target is None:
@@ -192,6 +200,7 @@ class Logger:
         return line
 
     def log(self, kind, message, target=None, **kwargs):
+        """Loguje zdarzenie; dla błędów dołącza ślad wyjątku."""
         kind = str(kind).lower()
         if kind in ("exception", "error", "err"):
             tb = traceback.format_exc()
@@ -208,23 +217,29 @@ class Logger:
             self.display("i", message, target)
 
     def info(self, message, target=None):
+        """Loguje informację."""
         return self.display("i", message, target)
 
     def warn(self, message, target=None):
+        """Loguje ostrzeżenie."""
         return self.display("e1", message, target)
 
     def error(self, message, target=None):
+        """Loguje błąd."""
         return self.display("err", message, target)
 
     def debug(self, message, target=None):
+        """Loguje komunikat szczegółowy."""
         return self.display("1v", message, target)
 
     def recent(self, limit=200):
+        """Zwraca ostatnie linie z pamięci."""
         with self._lock:
             return list(self._recent)[-int(limit):]
 
     @staticmethod
     def _py_level(level: str) -> int:
+        """Mapuje poziom MPAGR na poziom modułu logging."""
         if level in ("x1", "err", "e2"):
             return logging.ERROR
         if level in ("e1", "e3"):
@@ -235,9 +250,10 @@ class Logger:
 
     @classmethod
     def _reset(cls):
-        """Tylko do testow."""
+        """Usuwa wspólną instancję (na potrzeby testów)."""
         cls._instance = None
 
 
 def get_logger(config=None) -> Logger:
+    """Zwraca wspólny logger."""
     return Logger(config)

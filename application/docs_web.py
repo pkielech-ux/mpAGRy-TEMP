@@ -1,10 +1,10 @@
-"""Podglad dokumentacji MPAGR pod /guide (bez zewnetrznych zaleznosci).
+"""Podgląd dokumentacji MPAGR pod /guide.
 
-Montowanie w application/api.py -> create_app():
+Montowanie w application/api.py, w create_app():
     from .docs_web import create_docs_router
     api.include_router(create_docs_router(app_ctx))
 
-Pliki szukane po kolei: /var/lib/mpagr/docs, data/docs, docs.
+Pliki są szukane kolejno w /var/lib/mpagr/docs, data/docs i docs.
 """
 
 from __future__ import annotations
@@ -17,12 +17,11 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 
 DOC_DIRS = ("/var/lib/mpagr/docs", "data/docs", "docs")
 
-# minimalny konwerter Markdown -> HTML (bez zaleznosci):
-# naglowki, listy, tabele, bloki kodu, inline-code, bold, linki
 _TOC_LINE = re.compile(r"^(##+)\s+(.+)$")
 
 
 def _docs_dir() -> Path:
+    """Zwraca pierwszy istniejący katalog dokumentacji."""
     for candidate in DOC_DIRS:
         path = Path(candidate)
         if path.is_dir():
@@ -31,10 +30,12 @@ def _docs_dir() -> Path:
 
 
 def _escape(text: str) -> str:
+    """Zabezpiecza znaki specjalne HTML."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _inline(text: str) -> str:
+    """Zamienia formatowanie w wierszu (kod, pogrubienie, linki) na HTML."""
     text = _escape(text)
     text = re.sub(r"`([^`]+)`",
                   r"<code>\1</code>", text)
@@ -46,7 +47,10 @@ def _inline(text: str) -> str:
 
 
 def _markdown_to_html(md: str) -> tuple[str, str]:
-    """(html, spis_tresci). Wspiera: naglowki, tabele GFM, listy, bloki kodu."""
+    """Zamienia Markdown na parę (html, spis_treści).
+
+    Obsługuje nagłówki, tabele, listy i bloki kodu.
+    """
     lines = md.splitlines()
     out: list[str] = []
     toc: list[tuple[int, str, str]] = []
@@ -59,10 +63,12 @@ def _markdown_to_html(md: str) -> tuple[str, str]:
     heading_slug = {}
 
     def close_list():
+        """Zamyka otwarte listy."""
         while list_stack:
             out.append("</%s>" % list_stack.pop())
 
     def close_table():
+        """Zamyka otwartą tabelę."""
         nonlocal in_table
         if in_table:
             out.append("</tbody></table>")
@@ -72,7 +78,7 @@ def _markdown_to_html(md: str) -> tuple[str, str]:
     while index < len(lines):
         line = lines[index]
 
-        # ---- blok kodu
+        # Blok kodu
         if line.strip().startswith("```"):
             if in_code:
                 body = "\n".join(code_lines)
@@ -93,7 +99,7 @@ def _markdown_to_html(md: str) -> tuple[str, str]:
             index += 1
             continue
 
-        # ---- tabele GFM (linia + separator |---|)
+        # Tabela: wiersz nagłówka i wiersz separatora
         if "|" in line and index + 1 < len(lines) and \
                 re.match(r"^\s*\|?[\s:|-]+\|?\s*$", lines[index + 1]) and \
                 set(lines[index + 1].replace("|", "").strip()) <= set("-: "):
@@ -111,7 +117,7 @@ def _markdown_to_html(md: str) -> tuple[str, str]:
                 index += 1
             continue
 
-        # ---- naglowki
+        # Nagłówki
         match = _TOC_LINE.match(line)
         if match:
             close_list()
@@ -128,7 +134,7 @@ def _markdown_to_html(md: str) -> tuple[str, str]:
             index += 1
             continue
 
-        # ---- poziomy podzial
+        # Linia pozioma
         if re.match(r"^\s*---+\s*$", line):
             close_list()
             close_table()
@@ -136,7 +142,7 @@ def _markdown_to_html(md: str) -> tuple[str, str]:
             index += 1
             continue
 
-        # ---- listy
+        # Listy
         list_match = re.match(r"^(\s*)([-*+])\s+(.*)$", line)
         if list_match:
             close_table()
@@ -152,7 +158,7 @@ def _markdown_to_html(md: str) -> tuple[str, str]:
             index += 1
             continue
 
-        # ---- akapit
+        # Akapit
         if line.strip():
             close_list()
             close_table()
@@ -209,6 +215,7 @@ nav.doclist a:hover{border-color:#58a6ff;color:#58a6ff}
 
 
 def _shell(body: str, active: str = "") -> str:
+    """Osadza treść w szablonie strony dokumentacji."""
     nav = "<a href='/guide'>index</a>"
     for path in sorted(_docs_dir().glob("*.md")):
         cls = "style='color:#58a6ff'" if path.name == active else ""
@@ -227,20 +234,22 @@ def _shell(body: str, active: str = "") -> str:
 
 
 def create_docs_router(ctx=None) -> APIRouter:
+    """Buduje router z podglądem dokumentacji."""
     router = APIRouter()
 
     @router.get("/guide", response_class=HTMLResponse,
                 include_in_schema=False)
     def guide_index():
+        """Wyświetla listę dokumentów."""
         base = _docs_dir()
         files = sorted(base.glob("*.md")) if base.is_dir() else []
         if not files:
             raise HTTPException(
                 status_code=404,
-                detail="brak plikow .md w %s" % base,
+                detail="brak plików .md w %s" % base,
             )
         body = ("<h2>Dokumentacja MPAGR</h2>"
-                "<p>Dostepne dokumenty (Markdown, do pobrania i do XWiki):</p>"
+                "<p>Dostępne dokumenty (Markdown, do pobrania i do XWiki):</p>"
                 "<ul>%s</ul>" % "".join(
                     "<li><a href='/guide/%s'>%s</a> (%s B) "
                     "<a href='/guide/%s/download'>[pobierz .md]</a></li>"
@@ -251,18 +260,20 @@ def create_docs_router(ctx=None) -> APIRouter:
     @router.get("/guide/{name}", response_class=HTMLResponse,
                 include_in_schema=False)
     def guide_page(name: str):
+        """Wyświetla wybrany dokument."""
         if "/" in name or name not in {p.name for p in _docs_dir().glob("*.md")}:
             raise HTTPException(status_code=404, detail="brak dokumentu")
         path = _docs_dir() / name
         md = path.read_text(encoding="utf-8", errors="replace")
         html, toc = _markdown_to_html(md)
-        toc_block = ('<div class="toc"><b>Spis tresci</b><ul>%s</ul></div>'
+        toc_block = ('<div class="toc"><b>Spis treści</b><ul>%s</ul></div>'
                      % toc if toc else "")
         return HTMLResponse(_shell(toc_block + html, active=name))
 
     @router.get("/guide/{name}/download", response_class=PlainTextResponse,
                 include_in_schema=False)
     def guide_download(name: str):
+        """Zwraca plik .md do pobrania."""
         path = _docs_dir() / name
         if not path.is_file() or path.suffix != ".md":
             raise HTTPException(status_code=404, detail="brak dokumentu")

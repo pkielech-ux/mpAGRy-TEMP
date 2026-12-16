@@ -1,4 +1,4 @@
-"""Normalizacja danych sieciowych uzywanych przez accela, NE8000 i compare."""
+"""Normalizacja danych sieciowych wspólna dla accel-ppp, NE8000 i porównywarki."""
 from __future__ import annotations
 
 import ipaddress
@@ -9,7 +9,7 @@ EMPTY = {"", "-", "none", "null", "n/a", "invalid", "unknown"}
 
 
 def clean_ip4(value: Any) -> str | None:
-    """10.0.0.1/32 -> 10.0.0.1. Inne wartosci -> None."""
+    """Zwraca adres IPv4 bez maski albo None, gdy wartość nie jest użytecznym adresem."""
     if value is None:
         return None
 
@@ -29,11 +29,11 @@ def clean_ip4(value: Any) -> str | None:
 
 
 def norm6(value: Any, released_to_none=True, zero_to_64=True) -> str | None:
-    """Siec IPv6 w postaci kanonicznej.
+    """Sprowadza prefiks IPv6 do postaci kanonicznej.
 
-    puste/invalid/::/0/Released -> None
-    X::Y/0 -> X::Y/64 (gNMI dla leasingu Released zwraca /0)
-    adres z hostowymi bitami -> adres sieci
+    Wartości puste, niepoprawne, ::/0 i Released dają None. Prefiks /0 przy
+    niezerowym adresie (gNMI dla zwolnionej dzierżawy) jest zamieniany na /64,
+    gdy zero_to_64 jest włączone. Bity hosta są zerowane.
     """
     if value is None:
         return None
@@ -44,7 +44,7 @@ def norm6(value: Any, released_to_none=True, zero_to_64=True) -> str | None:
     if released_to_none and "released" in text:
         return None
 
-    # Usuwamy dopisek Radius/Released itp., ale sam adres zostawiamy.
+    # Dopiski w nawiasach, np. (Radius), nie są częścią adresu.
     text = re.sub(r"\(.*?\)", "", text).strip()
     if text in EMPTY or text in ("::", "::/0"):
         return None
@@ -62,7 +62,7 @@ def norm6(value: Any, released_to_none=True, zero_to_64=True) -> str | None:
 
 
 def parse_bytes_value(value: Any) -> int:
-    """int, '1234', '(hi,lo)', {'high':hi,'low':lo}, '1.5 GiB' -> bajty."""
+    """Zamienia licznik (liczba, napis, para high/low, wartość z jednostką) na bajty."""
     if value is None:
         return 0
     if isinstance(value, bool):
@@ -115,7 +115,7 @@ def parse_bytes_value(value: Any) -> int:
 
 
 def hms_to_seconds(value: Any) -> int | None:
-    """'58.12:41:32', '12:41:32', '3600', '1d 02:03:04' -> sekundy."""
+    """Zamienia czas w zapisie zegarowym (np. '58.12:41:32', '1d 02:03:04') na sekundy."""
     if value is None:
         return None
 
@@ -166,7 +166,7 @@ def hms_to_seconds(value: Any) -> int | None:
 
 
 def norm_band(value: Any) -> str | None:
-    """'614400/102400' albo '614400/102400(kbps)(Radius)' -> '614400/102400'."""
+    """Zwraca limit prędkości w postaci 'down/up' bez dopisków routera."""
     if value is None:
         return None
 
@@ -189,6 +189,7 @@ def norm_band(value: Any) -> str | None:
 
 
 def norm_mac(value: Any) -> str:
+    """Zwraca MAC jako 12 cyfr szesnastkowych lub oryginalny tekst, gdy to nie MAC."""
     if value is None:
         return ""
 
@@ -198,7 +199,7 @@ def norm_mac(value: Any) -> str:
 
 
 def group_interface(client: Any) -> str:
-    """Interfejs dla statystyk: accel inbound-if; NE pelny access-interface."""
+    """Zwraca interfejs używany w statystykach: inbound-if (accel) lub access-interface (NE)."""
     for key in ("inbound_if", "inbound-if", "inbound_interface"):
         value = getattr(client, key, None)
         if value:
@@ -215,22 +216,26 @@ def group_interface(client: Any) -> str:
 
 
 class AccessUsers(dict):
-    """Wynik 'display access-user ...': login -> parametry sesji."""
+    """Wynik 'display access-user': login i parametry sesji oraz duplikaty loginów."""
 
     def __init__(self):
+        """Tworzy pusty zbiór sesji z osobnym słownikiem duplikatów."""
         super().__init__()
         self.duplicates = {}
 
     def get_param(self, username, param, default=None):
+        """Zwraca parametr sesji podanego użytkownika lub wartość domyślną."""
         return self.get(username, {}).get(param, default)
 
     def column(self, param):
+        """Zwraca słownik login: wartość wskazanego parametru."""
         return {
             user: params.get(param)
             for user, params in self.items()
         }
 
     def find(self, param, value):
+        """Zwraca loginy, których parametr ma podaną wartość."""
         return [
             user
             for user, params in self.items()
@@ -238,6 +243,7 @@ class AccessUsers(dict):
         ]
 
     def parameters(self):
+        """Zwraca nazwy wszystkich parametrów występujących w sesjach."""
         names = {}
         for params in self.values():
             names.update(dict.fromkeys(params))

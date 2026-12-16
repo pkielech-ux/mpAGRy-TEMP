@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Konwersja Markdown -> XWiki/2.1 (bez zaleznosci zewnetrznych).
+"""Konwertuje Markdown na XWiki/2.1 (bez zależności zewnętrznych).
 
-Zrodlo: docs/*.md   Wynik: docs-xwiki/*.xwiki
+Źródło: docs/*.md   Wynik: docs-xwiki/*.xwiki
 
 Mapowanie:
   # H1..###### H6        -> = H1 =  ..  ===== H5 =====
-  tabela GFM            -> |=Naglowek  /  |komorka
+  tabela GFM            -> |=Nagłówek  /  |komórka
   ```bash ... ```        -> {{code language="bash"}} ... {{/code}}
   `kod`                 -> ##kod##
   **bold** / *italic*   -> **bold** / //italic//
   [tekst](url)          -> [[tekst>>url]]
-  - / 1. (zagniezdzone) -> * / ** / ***  oraz  1. / 11. / 111.
+  - / 1. (zagnieżdżone) -> * / ** / ***  oraz  1. / 11. / 111.
   ---                   -> ----
   > cytat               -> > cytat
   { } | ~               -> ~{ ~} ~| ~~
 
-Uzycie:
+Użycie:
   python3 application/md2xwiki.py                          # docs/ -> docs-xwiki/
   python3 application/md2xwiki.py --src docs --dst docs-xwiki
   python3 application/md2xwiki.py --input plik.md [--output plik.xwiki]
@@ -28,10 +28,9 @@ import re
 import sys
 from pathlib import Path
 
-# ------------------------------------------------------------------ escape
 
 def esc_literal(text: str) -> str:
-    """Escapuje znaki specjalne XWiki/2.1 w tekscie bez formatowania."""
+    """Escapuje znaki specjalne XWiki w zwykłym tekście."""
     text = text.replace("~", "~~")
     text = text.replace("{", "~{").replace("}", "~}")
     text = text.replace("|", "~|")
@@ -39,14 +38,13 @@ def esc_literal(text: str) -> str:
 
 
 def esc_code(text: str) -> str:
-    """Escapuje tresc inline-code (##...#)."""
+    """Escapuje treść kodu w linii (##...##)."""
     text = text.replace("~", "~~")
     text = text.replace("#", "~#")
     text = text.replace("{", "~{").replace("}", "~}")
     return text
 
 
-# ------------------------------------------------------------------ inline
 _INLINE_CODE = re.compile(r"(`+)(.+?)\1")
 _BOLD = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*")
 _ITALIC = re.compile(r"(?<!\*)\*(?!\*)(?!\s)(.+?)(?<!\s)\*(?!\*)")
@@ -54,6 +52,7 @@ _LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 
 
 def _inline_text(text: str) -> str:
+    """Konwertuje formatowanie w tekście poza kodem."""
     text = esc_literal(text)
     text = _LINK.sub(lambda m: "[[%s>>%s]]" % (m.group(1).strip(), m.group(2).strip()), text)
     text = _BOLD.sub(lambda m: "**%s**" % m.group(1), text)
@@ -62,7 +61,7 @@ def _inline_text(text: str) -> str:
 
 
 def inline(text: str) -> str:
-    """Inline Markdown -> XWiki/2.1 z ochrona blokow inline-code."""
+    """Konwertuje formatowanie w linii, chroniąc fragmenty kodu."""
     out: list[str] = []
     pos = 0
     for match in _INLINE_CODE.finditer(text):
@@ -73,10 +72,9 @@ def inline(text: str) -> str:
     return "".join(out)
 
 
-# ------------------------------------------------------------------ tabele
 
 def _split_row(line: str) -> list[str]:
-    """Dzieli wiersz tabeli GFM, respektujac \\| jako literalny pipe."""
+    """Dzieli wiersz tabeli GFM; znak pipe poprzedzony ukośnikiem należy do komórki."""
     line = line.strip()
     if line.startswith("|"):
         line = line[1:]
@@ -107,11 +105,12 @@ _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
 
 
 def is_table_sep(line: str) -> bool:
+    """Sprawdza, czy linia oddziela nagłówek tabeli."""
     return bool(_TABLE_SEP.match(line))
 
 
 def convert_table(lines: list[str], start: int) -> tuple[str, int]:
-    """Markdown GFM -> natywna tabela XWiki/2.1 (|=naglowek, |komorka)."""
+    """Konwertuje tabelę i zwraca ją z indeksem pierwszej linii za tabelą."""
     header = _split_row(lines[start])
     width = len(header)
 
@@ -125,8 +124,9 @@ def convert_table(lines: list[str], start: int) -> tuple[str, int]:
         index += 1
 
     def cell(text: str) -> str:
-        # Pipe wewnatrz komorki nie moze byc escapowany jako ~| (XWiki rozbija to
-        # na kolumny), dlatego zamieniamy go na encje HTML.
+        """Konwertuje treść komórki."""
+        # XWiki dzieli komórkę także na ~|, dlatego pipe wewnątrz komórki
+        # jest zapisywany jako encja HTML.
         return inline(text).replace("~|", "&#124;")
 
     out = ["|" + "|".join("=%s" % cell(c) for c in header)]
@@ -135,7 +135,6 @@ def convert_table(lines: list[str], start: int) -> tuple[str, int]:
     return "\n".join(out), index
 
 
-# ------------------------------------------------------------------ bloki
 _FENCE = re.compile(r"^(\s*)```([\w+#.-]*)\s*$")
 _HEAD = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _HR = re.compile(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$")
@@ -144,13 +143,14 @@ _QUOTE = re.compile(r"^>\s?(.*)$")
 
 
 def _heading(level: int, text: str) -> str:
+    """Buduje nagłówek XWiki (najwyżej poziom 5)."""
     level = max(1, min(level, 5))
     mark = "=" * level
     return "%s %s %s" % (mark, inline(text), mark)
 
 
 def _list_item(indent: int, marker: str, text: str) -> str:
-    """Punktowana: * ** ***   Numerowana: 1. 11. 111. (znacznik powtorzony = poziom)."""
+    """Buduje element listy punktowanej lub numerowanej o danym zagłębieniu."""
     depth = min(indent, 4) + 1
     if marker[0].isdigit():
         prefix = "1" * depth + "."
@@ -160,6 +160,7 @@ def _list_item(indent: int, marker: str, text: str) -> str:
 
 
 def md_to_xwiki(md: str) -> str:
+    """Konwertuje dokument Markdown na XWiki/2.1."""
     lines = md.splitlines()
     out: list[str] = []
 
@@ -169,6 +170,7 @@ def md_to_xwiki(md: str) -> str:
     index = 0
 
     def flush_code() -> None:
+        """Zapisuje zebrany blok kodu."""
         nonlocal code_lines, code_lang, in_code
         body = "\n".join(code_lines)
         if code_lang:
@@ -261,13 +263,14 @@ def md_to_xwiki(md: str) -> str:
     return "\n".join(out) + "\n"
 
 
-# ------------------------------------------------------------------ CLI
 
 def convert_text(md: str) -> str:
+    """Konwertuje tekst Markdown."""
     return md_to_xwiki(md)
 
 
 def convert_file(src: Path, dst: Path) -> Path:
+    """Konwertuje plik i zapisuje wynik."""
     md = src.read_text(encoding="utf-8")
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(convert_text(md), encoding="utf-8")
@@ -275,6 +278,7 @@ def convert_file(src: Path, dst: Path) -> Path:
 
 
 def main(argv=None):
+    """Obsługuje wywołanie z wiersza poleceń."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--src", default="docs")
     parser.add_argument("--dst", default="docs-xwiki")
@@ -302,7 +306,7 @@ def main(argv=None):
         return 2
     files = sorted(src_dir.glob("*.md"))
     if not files:
-        print("[FAIL] brak plikow .md w %s" % src_dir, file=sys.stderr)
+        print("[FAIL] brak plików .md w %s" % src_dir, file=sys.stderr)
         return 2
 
     dst_dir = Path(args.dst)
@@ -311,8 +315,8 @@ def main(argv=None):
         convert_file(src, dst)
         print("[OK] %s -> %s" % (src.name, dst.name))
 
-    print("\nGotowe: %d plikow w %s" % (len(files), dst_dir))
-    print("XWiki: edytuj strone w trybie 'Wiki' (skladnia XWiki/2.1) i wklej tresc.")
+    print("\nGotowe. Liczba plików: %d, katalog %s" % (len(files), dst_dir))
+    print("XWiki: edytuj stronę w trybie 'Wiki' (składnia XWiki/2.1) i wklej treść.")
     return 0
 
 

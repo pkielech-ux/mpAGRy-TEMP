@@ -1,4 +1,4 @@
-"""Ładowanie data/config.json (z domyślnymi wartościami i interpolacją ${ENV})."""
+"""Wczytuje data/config.json, uzupełnia wartości domyślne i podstawia zmienne ${ENV}."""
 from __future__ import annotations
 
 import copy
@@ -60,12 +60,14 @@ DEFAULTS = {
 
 
 def _expand_env(value):
+    """Podstawia zmienne środowiskowe we wszystkich napisach struktury."""
     if isinstance(value, dict):
         return {k: _expand_env(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_expand_env(v) for v in value]
     if isinstance(value, str):
         def sub(match):
+            """Zwraca wartość zmiennej, jej wartość domyślną albo pusty napis."""
             name, default = match.group(1), match.group(2)
             return os.environ.get(name, default if default is not None else "")
         return ENV_RE.sub(sub, value)
@@ -73,6 +75,7 @@ def _expand_env(value):
 
 
 def _merge(base: dict, override: dict) -> dict:
+    """Scala rekurencyjnie dwa słowniki; wartości z override mają pierwszeństwo."""
     out = copy.deepcopy(base)
     for key, value in (override or {}).items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
@@ -83,14 +86,16 @@ def _merge(base: dict, override: dict) -> dict:
 
 
 class ConfigLoader:
-    """Zgodne ze starym API: ConfigLoader().getConfig()."""
+    """Wczytuje i przechowuje konfigurację aplikacji."""
 
     def __init__(self, path=None):
+        """Ustala ścieżkę pliku: argument, MPAGR_CONFIG albo data/config.json."""
         self.path = resolve(path or os.environ.get("MPAGR_CONFIG") or (DATA / "config.json"))
         self._config = None
         self._lock = threading.Lock()
 
     def load(self, force: bool = False) -> dict:
+        """Zwraca konfigurację; plik jest czytany ponownie tylko przy force=True."""
         with self._lock:
             if self._config is not None and not force:
                 return self._config
@@ -106,9 +111,11 @@ class ConfigLoader:
             return config
 
     def getConfig(self) -> dict:
+        """Zwraca konfigurację."""
         return self.load()
 
     def get(self, dotted: str, default=None):
+        """Zwraca wartość spod ścieżki z kropkami, np. "redis.host"."""
         node = self.load()
         for part in dotted.split("."):
             if not isinstance(node, dict) or part not in node:
@@ -117,7 +124,9 @@ class ConfigLoader:
         return node
 
     def __getitem__(self, item):
+        """Zwraca sekcję konfiguracji."""
         return self.load()[item]
 
     def __contains__(self, item):
+        """Sprawdza, czy sekcja istnieje."""
         return item in self.load()

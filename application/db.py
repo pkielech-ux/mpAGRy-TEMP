@@ -1,11 +1,10 @@
-"""Dostęp do baz (mysql: agry/ipam/radius/mms, pgsql: isas) + budowa modelu PPPoE.
+"""Dostęp do baz (MySQL: agry, ipam, radius, mms; PostgreSQL: isas) i budowa modelu PPPoE.
 
-Zmiany względem starego db.py:
- * połączenia z data/config.json (z ${ENV}),
- * zapytania parametryzowane (%s) tam, gdzie jest wejście z zewnątrz,
- * jedno przygotowanie cache (blokady + firewall) na cały cykl, a nie per źródło,
- * sqlq_* zwraca None przy błędzie bazy (sygnał "źródło padło" -> nie ruszamy sesji),
- * kanoniczny band = "down/up", down = mir2_in, up = mir2_out.
+ * parametry połączeń pochodzą z data/config.json (z podstawianiem ${ENV}),
+ * zapytania z danymi z zewnątrz są parametryzowane (%s),
+ * blokady i firewall są przygotowywane raz na cykl,
+ * błąd źródła sqlq_* oznacza, że jego sesje nie są ruszane,
+ * band ma postać "down/up", gdzie down to mir2_in, a up to mir2_out.
 """
 from __future__ import annotations
 
@@ -13,11 +12,12 @@ import threading
 
 from .client import ClientPPPoE
 
-# --- fix_v6: formatowanie dla DB.pppoe_history ---
+# Formatowanie dla DB.pppoe_history, z zapasową implementacją.
 try:
     from .client import human_duration, human_bytes
 except Exception:  # pragma: no cover
     def human_duration(seconds):
+        """Formatuje liczbę sekund jako "[Nd ]HH:MM:SS"."""
         try:
             seconds = int(seconds)
         except (TypeError, ValueError):
@@ -30,6 +30,7 @@ except Exception:  # pragma: no cover
         return "%02d:%02d:%02d" % (hours, minutes, secs)
 
     def human_bytes(value):
+        """Formatuje liczbę bajtów z jednostką binarną."""
         try:
             value = float(value or 0)
         except (TypeError, ValueError):
@@ -39,7 +40,6 @@ except Exception:  # pragma: no cover
                 return "%.1f %s" % (value, unit)
             value /= 1024.0
         return "%.1f PiB" % value
-# --- end fix_v6 ---
 
 from .logger import Logger
 from datetime import datetime, timedelta
@@ -49,8 +49,8 @@ import time
 
 import re
 
-# Kanoniczny format band = "down/up" [kbps].
-# W bazach ISAS/MMS: mir2_in = download (do klienta), mir2_out = upload.
+# Band ma format "down/up" [kbps].
+# W bazach ISAS i MMS mir2_in to download (do klienta), mir2_out to upload.
 DB_BAND_DOWN = 5   # indeks kolumny mir2_in
 DB_BAND_UP = 6     # indeks kolumny mir2_out
 
@@ -79,7 +79,11 @@ NAT444_FIND_SQL = (
 
 
 def parse_moment(value=None):
-    """'2026-10-27 11:13:00' | '2026-10-27T11:13' | datetime | None (=teraz)."""
+    """Zamienia tekst lub datetime na datetime bez mikrosekund.
+
+    Przyjmuje "YYYY-MM-DD HH:MM:SS", "YYYY-MM-DDTHH:MM" lub samą datę; pusta
+    wartość oznacza bieżącą chwilę.
+    """
     if value in (None, ""):
         return datetime.now().replace(microsecond=0)
     if isinstance(value, datetime):
@@ -90,26 +94,28 @@ def parse_moment(value=None):
             return datetime.strptime(text, fmt)
         except ValueError:
             continue
-    raise ValueError("zly format czasu %r (oczekiwano YYYY-MM-DD HH:MM:SS)"
+    raise ValueError("zły format czasu %r (oczekiwano YYYY-MM-DD HH:MM:SS)"
                      % (value,))
 
 
 def parse_port(value):
+    """Zwraca numer portu 1..65535 lub zgłasza ValueError."""
     try:
         port = int(str(value).strip())
     except (TypeError, ValueError):
-        raise ValueError("port musi byc liczba (1..65535)")
+        raise ValueError("port musi być liczbą (1..65535)")
     if not 1 <= port <= 65535:
         raise ValueError("port poza zakresem 1..65535: %s" % port)
     return port
 
 class DBConn:
-    """Połączenie z auto-reconnectem (mysql-connector: 'MySQL Connection not available')."""
+    """Połączenie z jedną bazą z automatycznym wznawianiem."""
 
     RETRY_MARKERS = ("not available", "gone away", "lost connection", "closed",
                      "broken pipe", "server has gone", "can't connect")
 
     def __init__(self, name, cfg, logger):
+        """Zapamiętuje konfigurację bazy i ustala sterownik."""
         self.name = name
         self.cfg = cfg or {}
         self.logger = logger
@@ -118,8 +124,8 @@ class DBConn:
         self._lock = threading.RLock()
         self.reconnects = 0
 
-    # ------------------------------------------------------------------ połączenie
     def connect(self):
+        """Otwiera połączenie i zwraca je; przy błędzie zwraca None."""
         with self._lock:
             if not self.cfg:
                 self.logger.display("e1", f"brak konfiguracji bazy {self.name}", "DB")
@@ -151,6 +157,7 @@ class DBConn:
             return self._conn
 
     def alive(self) -> bool:
+        """Sprawdza, czy połączenie jest otwarte."""
         conn = self._conn
         if conn is None:
             return False
@@ -162,6 +169,7 @@ class DBConn:
             return False
 
     def drop(self):
+        """Zamyka i porzuca bieżące połączenie."""
         with self._lock:
             if self._conn is not None:
                 try:
@@ -171,12 +179,14 @@ class DBConn:
                 self._conn = None
 
     def ensure(self):
+        """Zwraca otwarte połączenie, w razie potrzeby łącząc ponownie."""
         if self.alive():
             return self._conn
         self.drop()
         return self.connect()
 
     def ping(self, reconnect=True) -> bool:
+        """Sprawdza otwarte połączenie i opcjonalnie je wznawia."""
         with self._lock:
             if self._conn is None:
                 return False
@@ -193,12 +203,13 @@ class DBConn:
                 return self.connect() is not None
             return False
 
-    # ------------------------------------------------------------------ zapytania
     def _is_conn_error(self, exc) -> bool:
+        """Sprawdza, czy wyjątek oznacza utratę połączenia."""
         text = str(exc).lower()
         return any(marker in text for marker in self.RETRY_MARKERS)
 
     def _execute(self, sql, params, fetch, dict_rows):
+        """Wykonuje zapytanie, ponawiając je raz po utracie połączenia."""
         last_exc = None
         for attempt in (1, 2):
             conn = self.ensure()
@@ -231,14 +242,17 @@ class DBConn:
         raise last_exc
 
     def query(self, sql, params=None, fetch=True):
+        """Wykonuje zapytanie i zwraca wiersze jako krotki."""
         with self._lock:
             return self._execute(sql, params, fetch, False)
 
     def query_dict(self, sql, params=None):
+        """Wykonuje zapytanie i zwraca wiersze jako słowniki."""
         with self._lock:
             return self._execute(sql, params, True, True) or []
 
     def close(self):
+        """Zamyka połączenie."""
         with self._lock:
             if self._conn is not None:
                 try:
@@ -249,11 +263,11 @@ class DBConn:
                 self._conn = None
 
     def call_procedure(self, name, params=(), dict_rows=True):
-        """CALL procedure -> lista wierszy ze wszystkich zestawów wyników."""
+        """Wywołuje procedurę i zwraca wiersze ze wszystkich zestawów wyników."""
         with self._lock:
             conn = self.ensure()
             if conn is None:
-                raise ConnectionError(f"{self.name}: brak polaczenia")
+                raise ConnectionError(f"{self.name}: brak połączenia")
 
             cursor = None
             try:
@@ -284,7 +298,7 @@ class DBConn:
                             )
                     return rows
 
-                # Fallback dla sterownika bez stored_results().
+                # Dla sterownika bez stored_results().
                 if cursor.description:
                     columns = [
                         column[0] for column in cursor.description
@@ -308,30 +322,31 @@ class DBConn:
                         pass
 
     def call_function(self, name, params=(), alias="value"):
-        """SELECT name(%s,...) -> skalarna wartosc (albo None)."""
+        """Wywołuje funkcję SQL i zwraca jej wartość albo None."""
         placeholders = ",".join(["%s"] * len(params))
         rows = self.query("SELECT %s(%s) AS %s" % (name, placeholders, alias),
                           tuple(params))
         return rows[0][0] if rows else None
 
 class DB:
+    """Zapytania do baz używanych przez aplikację."""
     def __init__(self, config=None, logger=None):
+        """Zapamiętuje konfigurację; połączenia powstają przy pierwszym użyciu."""
         self.logger = logger or Logger()
         self.config = config or {}
         self._conns = {}
         self.profile = True
 
 
-    # ------------------------------------------------------------------ radacct
     IDENT_IP = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
     IDENT_UNIQUE = re.compile(r"^[0-9a-fA-F]{16,32}$")
 
 
     def radacct_session(self, session_id):
-        """Klient dla Acct-Session-Id z nat444log.
+        """Zwraca dane sesji z radacct dla identyfikatora z nat444log albo None.
 
-        Sprawdzamy OBIE kolumny, bo w nat444log identyfikator może być
-        zapisany jako acctsessionid albo acctuniqueid.
+        Sprawdzane są kolumny acctsessionid i acctuniqueid, bo nat444log może
+        zawierać dowolną z tych wartości.
         """
         session_id = str(session_id or "").strip()
         if not session_id:
@@ -396,6 +411,10 @@ class DB:
     def pppoe_history(self, ident=None, days=None, limit=25, active_only=False,
                       username=None, ip=None, session_id=None, unique_id=None,
                       **kwargs):
+        """Zwraca historię sesji PPPoE z radacct, od najnowszej.
+
+        ident może być loginem, adresem IP, Acct-Session-Id lub Acct-Unique-Id.
+        """
         cfg = self.config.get("radius", {}) or {}
         days = int(days or kwargs.get("days") or cfg.get("radacct_days", 60))
         limit = max(1, int(limit or kwargs.get("limit") or cfg.get("radacct_limit", 10)))
@@ -454,7 +473,7 @@ class DB:
                 "stop": str(stop) if stop else None,
                 "start_ts": start.timestamp() if start else None,
                 "stop_ts": stop.timestamp() if stop else None,
-                # aktywna sesja: BEZ czasu trwania, tylko znacznik i licznik
+                # Aktywna sesja nie ma czasu trwania, tylko znacznik i licznik elapsed.
                 "duration": None if is_active else human_duration(seconds),
                 "elapsed": human_duration(elapsed) if is_active else None,
                 "state": "ACTIVE" if is_active else "CLOSED",
@@ -465,8 +484,8 @@ class DB:
                 "port": row.get("nasportid"),
             })
         return out
-    # ------------------------------------------------------------------ połączenia
     def conn(self, name: str) -> DBConn:
+        """Zwraca obiekt połączenia dla bazy o podanej nazwie."""
         if name not in self._conns:
             if name == "isas":
                 cfg = (self.config.get("pgsql") or {}).get("isas", {})
@@ -476,17 +495,21 @@ class DB:
         return self._conns[name]
 
     def close(self):
+        """Zamyka wszystkie połączenia."""
         for conn in self._conns.values():
             conn.close()
         self._conns = {}
 
     def __enter__(self):
+        """Zwraca obiekt dla instrukcji with."""
         return self
 
     def __exit__(self, *exc):
+        """Zamyka połączenia przy wyjściu z bloku with."""
         self.close()
 
     def health(self):
+        """Zwraca dostępność każdej z baz."""
         result = {}
         for name in ("agry", "ipam", "radius", "mms", "isas"):
             try:
@@ -496,20 +519,22 @@ class DB:
                 result[name] = False
         return result
 
-    # ------------------------------------------------------------------ firewall / blokady
     def fw_db_all(self):
+        """Zwraca wszystkie reguły z tabeli firewall."""
         rows = self.conn("agry").query(
             "SELECT id,proto,src_ip,sport,dst_ip,dport,action FROM firewall ORDER BY id ASC")
         return rows or []
 
     @staticmethod
     def fw_all(ip, cache):
+        """Zwraca reguły firewall dotyczące podanego IP albo None."""
         if not cache:
             return None
         result = [line for line in cache if line[2] == ip or line[4] == ip]
         return result or None
 
     def sql_block_all(self):
+        """Zwraca adresy IP objęte blokadami umów i urządzeń."""
         return self.conn("isas").query("""
             SELECT internal_ip, lock_type, source FROM (
                 SELECT ad.internal_ip, cs.lock_type, 'c' AS source
@@ -534,11 +559,12 @@ class DB:
 
     @staticmethod
     def block_check2(internal_ip, sql_blkall):
+        """Sprawdza, czy IP znajduje się na liście blokad."""
         target = str(internal_ip)
         return any(str(row[0]) == target for row in sql_blkall or [])
 
-    # ------------------------------------------------------------------ źródła PPPoE
     def sqlq_pppoe_isas(self):
+        """Zwraca klientów PPPoE z bazy isas."""
         return self.conn("isas").query("""
             SELECT id, client_id, username, mac, pppoe_ip, mir2_in, mir2_out,
                    description, started, cancelled, renounced, pppoe_ip6, pppoe_ip6_dp
@@ -547,6 +573,7 @@ class DB:
         """)
 
     def sqlq_pppoe_mms(self):
+        """Zwraca klientów PPPoE z bazy mms, bez nieaktywnych."""
         return self.conn("mms").query("""
             SELECT id, client_id, lower(username) AS username, lower(mac) AS mac, pppoe_ip,
                    mir2_in, mir2_out, description,
@@ -562,6 +589,7 @@ class DB:
         """)
 
     def _sqlq_pppoe_flat(self, table):
+        """Zwraca klientów z prostej tabeli w bazie radius w układzie zgodnym ze źródłami PPPoE."""
         return self.conn("radius").query(f"""
             SELECT INET_ATON(ip) AS id, INET_ATON(ip) - 100 AS client_id,
                    lower(login) AS username, '00:00:00:00:00:00' AS mac, ip AS pppoe_ip,
@@ -573,17 +601,19 @@ class DB:
         """)
 
     def sqlq_pppoe_deny(self):
+        """Zwraca klientów z tabeli deny_pppoe."""
         return self._sqlq_pppoe_flat("deny_pppoe")
 
     def sqlq_pppoe_wwnet(self):
+        """Zwraca klientów z tabeli wwnet_pppoe."""
         return self._sqlq_pppoe_flat("wwnet_pppoe")
 
     def sqlq_pppoe_test(self):
+        """Zwraca klientów z tabeli test_pppoe."""
         return self._sqlq_pppoe_flat("test_pppoe")
 
-    # ------------------------------------------------------------------ model
     def prepare_cache(self):
-        """Blokady + firewall: liczone RAZ na cykl (stary kod robił to per źródło)."""
+        """Pobiera blokady i reguły firewall wspólne dla wszystkich źródeł w cyklu."""
         try:
             blocks = self.sql_block_all()
         except Exception as exc:
@@ -598,13 +628,14 @@ class DB:
 
     @staticmethod
     def _num(value):
+        """Zamienia wartość na liczbę całkowitą albo None."""
         try:
             return int(float(value))
         except (TypeError, ValueError):
             return None
 
     def complement_pppoe(self, rows, source="db", cache=None):
-        """rows -> {pppoe_ip: ClientPPPoE}. None wejścia -> None (sygnał błędu)."""
+        """Buduje mapę {pppoe_ip: ClientPPPoE} z wierszy; dla None zwraca None."""
         if rows is None:
             return None
         cache = cache or self.prepare_cache()
@@ -638,12 +669,12 @@ class DB:
                 tmp.firewall = self.fw_all(tmp.pppoe_ip, cache["firewall"])
                 clients[tmp.pppoe_ip] = tmp
             except Exception as exc:
-                self.logger.display("e1", f"pomijam wiersz ({source}): {exc}", "DB")
+                self.logger.display("e1", f"pominięto wiersz ({source}): {exc}", "DB")
 
         return clients
-    # ------------------------------------------------------------------ NAT444
     @staticmethod
     def _nat444_row(row):
+        """Zamienia wiersz nat444log na słownik."""
         start, stop = row.get("NATStartTime"), row.get("NATStopTime")
         minutes = None
         try:
@@ -666,7 +697,7 @@ class DB:
         }
 
     def nat444_by_ip(self, ip, days=None, limit=None, active_only=False):
-        """Sesje NAT444 dla adresu prywatnego klienta (partycje: filtr po NATStartTime)."""
+        """Zwraca przypisania NAT444 dla prywatnego adresu klienta z ostatnich dni."""
         cfg = self.config.get("nat444", {}) or {}
         days = int(days if days is not None else cfg.get("default_days", 7))
         limit = int(limit or cfg.get("max_rows", 500))
@@ -687,6 +718,7 @@ class DB:
         return [self._nat444_row(row) for row in rows]
 
     def nat444_by_session(self, session_id, limit=200):
+        """Zwraca przypisania NAT444 dla Acct-Session-Id."""
         sql = ("SELECT AcctSessionId, FramedIPAddress, NATPublicAddress, NATStartPort, "
                "NATEndPort, NATStartTime, NATStopTime, NATUpdateTime "
                "FROM nat444log WHERE AcctSessionId = %s ORDER BY NATStartTime DESC LIMIT %s")
@@ -697,9 +729,9 @@ class DB:
             return []
         return [self._nat444_row(row) for row in rows]
 
-    # ------------------------------------------------------------------ NAT444: szukanie po porcie
     @staticmethod
     def _mysql_error_code(exc):
+        """Zwraca kod błędu MySQL z wyjątku."""
         code = getattr(exc, "errno", None)
         if code is None:
             args = getattr(exc, "args", ())
@@ -708,7 +740,10 @@ class DB:
         return code
 
     def nat444_find(self, public_ip, port, when=None, limit=500):
-        """Najnowszy traf + pełna lista potencjalnych klientów."""
+        """Szuka klienta po publicznym IP, porcie i czasie.
+
+        Zwraca wybrany wpis oraz pełną listę kandydatów.
+        """
         public_ip = str(public_ip or "").strip()
         if not public_ip:
             raise ValueError("brak publicznego IP (NATPublicAddress)")
@@ -752,7 +787,7 @@ class DB:
                 None,
             )
 
-        # Funkcja może zwrócić NULL; wtedy pokazujemy najnowszego kandydata.
+        # Funkcja może zwrócić NULL; wtedy wybierany jest najnowszy kandydat.
         if selected is None and candidates:
             selected = candidates[0]
 
@@ -780,7 +815,7 @@ class DB:
         }
 
     def nat444_lookup(self, public_ip, port, when=None, limit=500):
-        """Wszystkie pasujące przypisania NAT, zagregowane po sesjach."""
+        """Zwraca wszystkie pasujące przypisania NAT zgrupowane po sesjach."""
         public_ip = str(public_ip or "").strip()
         if not public_ip:
             raise ValueError("brak publicznego IP (NATPublicAddress)")
@@ -799,7 +834,7 @@ class DB:
                 (public_ip, port, moment),
             )
         except Exception as exc:
-            # Brak procedury lub stare uprawnienia -> ten sam SQL.
+            # Brak procedury lub uprawnień: to samo zapytanie SQL.
             if self._mysql_error_code(exc) not in (
                 1305, 1064, 1318, 1370, 1146,
             ):
@@ -833,19 +868,19 @@ class DB:
             "port": port,
             "when": moment.strftime("%Y-%m-%d %H:%M:%S"),
             "found": bool(candidates),
-            # Unikalne sesje/kandydaci
+            # Liczba unikalnych sesji.
             "count": len(candidates),
-            # Surowe rekordy NAT przed grupowaniem
+            # Liczba rekordów NAT przed grupowaniem.
             "records": raw_count,
             "candidates": candidates,
-            # Alias dla istniejącego shell/web.
+            # Alias dla shell i web.
             "rows": candidates,
             "source": source,
             "truncated": raw_count > limit,
         }
 
     def nat444_session(self, session_id, limit=200):
-        """Wszystkie przypisania portow dla Acct-Session-Id (krok dalej z wyniku)."""
+        """Zwraca przypisania portów dla Acct-Session-Id wraz z ich liczbą."""
         session_id = str(session_id or "").strip()
         if not session_id:
             raise ValueError("brak Acct-Session-Id")
@@ -855,6 +890,7 @@ class DB:
 
     @staticmethod
     def _nat_ts(value):
+        """Zamienia datę lub liczbę na znacznik czasu albo None."""
         if value in (None, ""):
             return None
         if isinstance(value, (int, float)):
@@ -870,7 +906,7 @@ class DB:
 
     @classmethod
     def _nat444_lookup_row(cls, row, port=None):
-        """Jeden surowy rekord procedury/SQL -> format wspólny."""
+        """Sprowadza wiersz procedury lub zapytania do wspólnego formatu."""
         if not row:
             return None
 
@@ -935,10 +971,9 @@ class DB:
 
     @classmethod
     def _nat444_group_rows(cls, rows):
-        """Grupowanie po (AcctSessionId, FramedIPAddress).
+        """Grupuje wpisy po (AcctSessionId, FramedIPAddress).
 
-        Nie łączymy różnych AcctSessionId w jednego klienta.
-        Ostatni rekord decyduje o aktualnym stanie grupy.
+        Różne sesje nie są łączone; o stanie grupy decyduje najnowszy wpis.
         """
         grouped = {}
 
@@ -974,9 +1009,9 @@ class DB:
 
             group = dict(latest)
             group.update({
-                # Pierwsze przydzielenie NAT dla tej sesji
+                # Pierwsze przydzielenie NAT dla tej sesji.
                 "start": first.get("start"),
-                # Ostatnia aktualizacja po CoA / interim-update
+                # Ostatnia aktualizacja po CoA lub interim-update.
                 "last_event": latest.get("start"),
                 "stop": stop_dt,
                 "update": latest.get("update") or latest.get("start"),
@@ -995,8 +1030,8 @@ class DB:
         )
         return output
 
-    # ------------------------------------------------------------------ NAT 1:1 / 1:N
     def nat1n_actual(self, internal_ip, limit=10):
+        """Zwraca przypisania NAT 1:1 i 1:N dla adresu wewnętrznego."""
         sql = (
             "SELECT external_ip, internal_ip, start_date, stop_date FROM nat1n "
             "WHERE internal_ip = %s "
@@ -1016,6 +1051,7 @@ class DB:
         } for row in rows]
 
     def fw_forward_list(self, ip, limit=50):
+        """Zwraca reguły firewall z podanym adresem docelowym."""
         sql = ("SELECT id, proto, src_ip, sport, dst_ip, dport, action FROM firewall "
                "WHERE dst_ip LIKE %s ORDER BY id ASC LIMIT %s")
         try:
@@ -1025,8 +1061,8 @@ class DB:
             return []
         return rows
 
-    # ------------------------------------------------------------------ dane abonenta
     def client_id_by_username(self, username):
+        """Zwraca client_id dla loginu albo None."""
         try:
             rows = self.conn("isas").query(
                 "SELECT client_id FROM clients_pppoe_to_agr_mms "
@@ -1036,6 +1072,7 @@ class DB:
         return rows[0][0] if rows else None
 
     def client_info(self, client_id):
+        """Zwraca dane abonenta z tabeli clients albo None."""
         if client_id is None:
             return None
         try:
@@ -1060,10 +1097,9 @@ class DB:
         info["address"] = address.strip(" ,") or None
         return info
 
-    # ------------------------------------------------------------------ wzbogacanie
     @staticmethod
     def _enrich_ip_key(value):
-        """10.16.64.115 i 10.16.64.115/32 -> ten sam klucz."""
+        """Sprowadza adres z maską lub bez niej do wspólnego klucza."""
         import ipaddress
 
         if value is None:
@@ -1077,11 +1113,10 @@ class DB:
             return text.split("/", 1)[0].lower()
 
     def enrich(self, clients, desired, customer=False):
-        """Router (actual) + baza (desired) -> pełny obiekt w cache/API.
+        """Uzupełnia sesje z routerów danymi z bazy.
 
-        Dopasowanie:
-          1. po znormalizowanym IPv4 (z /32 i bez /32),
-          2. awaryjnie po username, ale tylko gdy występuje raz w desired.
+        Dopasowanie następuje po adresie IPv4, a w drugiej kolejności po loginie, o ile
+        występuje w bazie tylko raz.
         """
         desired_by_ip = {}
         for key, other in (desired or {}).items():
@@ -1120,7 +1155,7 @@ class DB:
                     )
                 continue
 
-            # Uzupełnia client.db w tym db["band"], client_id, description itd.
+            # Uzupełnia client.db (w tym db["band"], client_id, description).
             client.merge_db(other)
 
             if customer:
@@ -1136,19 +1171,19 @@ class DB:
         total = len(clients or {})
         self.logger.display(
             "2v",
-            "enrich: dopasowano %d/%d sesji; bez pary=%d"
+            "enrich: dopasowano %d/%d sesji; bez dopasowania: %d"
             % (matched, total, total - matched),
             "DB",
         )
         if unmatched:
             self.logger.display(
                 "2v",
-                "enrich bez pary (przykłady): %s" % ", ".join(unmatched),
+                "enrich: sesje bez dopasowania (przykłady): %s" % ", ".join(unmatched),
                 "DB",
             )
         return clients
-    # ------------------------------------------------------------------ RADIUS (do coa.py)
     def sql_radius_pppoe_sessions(self, username=None, ip=None):
+        """Zwraca wiersze z radius.pppoe_acct dla loginu lub IP."""
         if username is not None:
             return self.conn("radius").query(
                 "SELECT * FROM radius.pppoe_acct WHERE username = %s", (username,))
@@ -1158,8 +1193,9 @@ class DB:
         return None
 
     def session_id(self, username=None, days=None, ip=None):
-        """Zwraca najnowszą aktywną sesję z radacct:
-        [(acctsessionid, nasipaddress, framedipaddress, acctuniqueid)] lub None.
+        """Zwraca najnowszą aktywną sesję z radacct albo None.
+
+        Wynik ma postać [(acctsessionid, nasipaddress, framedipaddress, acctuniqueid)].
         """
         days = int(
             days
@@ -1171,7 +1207,7 @@ class DB:
 
         conn = self.conn("radius")
 
-        # 1) Jeśli znamy zarówno login, jak i aktualne IP klienta
+        # 1. Login i aktualne IP klienta.
         if username and ip_text:
             rows = conn.query(
                 "SELECT acctsessionid, nasipaddress, framedipaddress, acctuniqueid "
@@ -1184,7 +1220,7 @@ class DB:
             if rows:
                 return rows
 
-        # 2) Najnowsza aktywna sesja po samym loginie (w oknie partycji)
+        # 2. Sam login, w oknie partycji.
         if username:
             rows = conn.query(
                 "SELECT acctsessionid, nasipaddress, framedipaddress, acctuniqueid "
@@ -1197,7 +1233,7 @@ class DB:
             if rows:
                 return rows
 
-            # Fallback dla długich sesji (> active_session_days), dokładnie jak w coa.py
+            # Sesje dłuższe niż active_session_days.
             rows = conn.query(
                 "SELECT acctsessionid, nasipaddress, framedipaddress, acctuniqueid "
                 "FROM radacct "
@@ -1208,7 +1244,7 @@ class DB:
             if rows:
                 return rows
 
-        # 3) Fallback po samym Framed-IP-Address
+        # 3. Sam Framed-IP-Address.
         if ip_text:
             rows = conn.query(
                 "SELECT acctsessionid, nasipaddress, framedipaddress, acctuniqueid "
@@ -1225,11 +1261,12 @@ class DB:
 
 
     def isas_speed(self, username):
+        """Zwraca prędkości down i up loginu z bazy isas."""
         return self.conn("isas").query("""
             SELECT mir2_in AS down_speed, mir2_out AS up_speed
             FROM public.clients_dump_pppoe WHERE username = %s LIMIT 1
         """, (str(username).lower(),))
 
 
-# zgodność ze starym kodem: INIT() robił to samo co DB()
+# Alias zgodności: INIT to DB.
 INIT = DB

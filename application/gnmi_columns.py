@@ -65,19 +65,22 @@ FLOW_GROUP = "access-user-flow-statistic-info"
 
 
 class ColumnError(Exception):
+    """Błąd odczytu kolumny tabeli access przez gNMI."""
     pass
 
 
 def _set_nested(target, keys, value):
+    """Ustawia wartość w zagnieżdżonym słowniku pod ścieżką kluczy."""
     node = target
     for key in keys[:-1]:
         node = node.setdefault(key, {})
         if not isinstance(node, dict):
-            raise ValueError("Niejednolita struktura: %s" % "/".join(keys))
+            raise ValueError("Niespójna struktura danych: %s" % "/".join(keys))
     node[keys[-1]] = value
 
 
 def _deep_merge(target, keys, source):
+    """Scala fragment drzewa ze słownikiem docelowym, usuwając przedrostki modułów YANG."""
     if not keys:
         if isinstance(source, dict):
             for key, value in source.items():
@@ -108,6 +111,7 @@ def _deep_merge(target, keys, source):
 
 
 def _parse_payload(payload, merged):
+    """Scala aktualizacje z odpowiedzi gnmic według numeru access-index."""
     objects = payload if isinstance(payload, list) else [payload]
     for obj in objects:
         if not isinstance(obj, dict):
@@ -130,6 +134,7 @@ def _parse_payload(payload, merged):
 
 
 def _collapse_pairs(node):
+    """Łączy pola z przyrostkami -hi i -lo w jeden słownik high/low."""
     if isinstance(node, list):
         return [_collapse_pairs(item) for item in node]
     if not isinstance(node, dict):
@@ -153,6 +158,7 @@ def _collapse_pairs(node):
 
 
 def _base_cmd(cfg, address):
+    """Buduje polecenie gnmic wspólne dla odczytu i testu połączenia."""
     cmd = [
         cfg.get("binary") or "/usr/local/bin/gnmic",
         "-a", address,
@@ -175,6 +181,7 @@ def _base_cmd(cfg, address):
 
 
 def _env(cfg):
+    """Zwraca środowisko procesu gnmic z hasłem w GNMIC_PASSWORD."""
     env = dict(os.environ)
     if cfg.get("password"):
         env["GNMIC_PASSWORD"] = cfg["password"]
@@ -182,7 +189,7 @@ def _env(cfg):
 
 
 def fetch_column(cfg, address, column, logger=None, name=""):
-    """Jedna kolumna/grupa -> {access-index: drzewo pól}."""
+    """Pobiera jedną kolumnę lub grupę i zwraca słownik access-index: drzewo pól."""
     path = TABLE_PATH + "/" + column.strip("/")
     cmd = _base_cmd(cfg, address) + ["get", "--path", path]
     started = time.time()
@@ -214,14 +221,14 @@ def fetch_column(cfg, address, column, logger=None, name=""):
     try:
         payload = json.loads(proc.stdout)
     except ValueError as exc:
-        raise ColumnError("%s: nie-JSON: %s" % (column, exc))
+        raise ColumnError("%s: odpowiedź nie jest poprawnym JSON: %s" % (column, exc))
 
     merged = {}
     _parse_payload(payload, merged)
     if logger is not None:
         logger.display(
             "2v",
-            "kolumna %-56s %6d wpisow %6.2f MB %5.1fs"
+            "kolumna %-56s %6d wpisów %6.2f MB %5.1fs"
             % (column, len(merged), len(proc.stdout) / 1048576.0, lasted),
             name or None,
         )
@@ -229,11 +236,13 @@ def fetch_column(cfg, address, column, logger=None, name=""):
 
 
 def _merge_into(target, part):
+    """Dołącza pobraną kolumnę do zebranych rekordów."""
     for index, tree in part.items():
         _deep_merge(target.setdefault(index, {}), [], tree)
 
 
 def preflight(cfg, address, logger=None, name=""):
+    """Sprawdza połączenie gNMI poleceniem capabilities."""
     cmd = _base_cmd(cfg, address) + ["capabilities"]
     proc = subprocess.run(cmd, capture_output=True, text=True,
                           timeout=int(cfg.get("preflight_timeout", 20)),
@@ -241,18 +250,21 @@ def preflight(cfg, address, logger=None, name=""):
     text = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
         detail = text.strip().splitlines()
-        message = detail[-1] if detail else "preflight failed"
+        message = detail[-1] if detail else "test połączenia gNMI nieudany"
         if logger is not None:
             logger.display("e2", "preflight: %s" % message[:220], name or None)
         raise ColumnError(message)
     if logger is not None:
-        logger.display("2v", "gNMI preflight: capabilities OK", name or None)
+        logger.display("2v", "gNMI preflight: odpowiedź capabilities poprawna", name or None)
 
 
 def fetch(cfg, address, logger=None, name="", paths=None,
           with_qos=True, with_flow=True, allow_flow_group=True,
           keep_empty=False):
-    """Pełna tabela jako lista rekordów zgodnych z gnmi_dialin.to_params()."""
+    """Zwraca pełną tabelę jako listę rekordów zgodnych z gnmi_dialin.to_params().
+
+    Błąd kolumny wymaganej odrzuca cały odczyt, aby nie publikować niepełnych danych.
+    """
     cfg = cfg or {}
     name = name or cfg.get("name") or "gnmi"
     paths = list(paths or cfg.get("columns") or CORE_PATHS)
@@ -306,7 +318,7 @@ def fetch(cfg, address, logger=None, name="", paths=None,
     if mandatory_errors:
         raise ColumnError(
             "niekompletny snapshot gNMI; "
-            "nie publikuję danych: %s"
+            "dane nie zostały opublikowane: %s"
             % " | ".join(mandatory_errors[:4])
         )
 
@@ -325,7 +337,7 @@ def fetch(cfg, address, logger=None, name="", paths=None,
     if logger is not None:
         logger.display(
             "1v",
-            "kolumny: %d userow, %d bledow (workers=%s, batch=%s)"
+            "kolumny: %d użytkowników, %d błędów (workers=%s, batch=%s)"
             % (len(nodes), len(errors),
                cfg.get("columns_workers", 1), cfg.get("columns_batch", 4)),
             name,

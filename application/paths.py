@@ -1,4 +1,4 @@
-"""Ścieżki projektu MPAGR."""
+"""Ścieżki katalogów projektu MPAGR."""
 from __future__ import annotations
 
 import os
@@ -12,6 +12,7 @@ BIN = ROOT / "bin"
 
 
 def resolve(path, base=None) -> Path:
+    """Zwraca ścieżkę bezwzględną; względna jest liczona od katalogu aplikacji."""
     p = Path(str(path)).expanduser()
     if not p.is_absolute():
         p = (base or ROOT) / p
@@ -19,9 +20,11 @@ def resolve(path, base=None) -> Path:
 
 
 def ensure_dirs(*paths) -> None:
+    """Tworzy wskazane katalogi, domyślnie data, log i cache."""
     for p in paths or (DATA, LOG, CACHE):
         Path(p).mkdir(parents=True, exist_ok=True)
 
 
 def project_root() -> Path:
+    """Zwraca katalog aplikacji."""
     return ROOT

@@ -1,8 +1,7 @@
-"""application/telemetry.py - warstwa zgodnosci (single source of truth).
+"""Warstwa zgodności dla starszych importów telemetrii.
 
-Magazyn, normalizacja i endpoint zyja w application.gnmi_dialin
-(obsluguje i dial-in gnmic, i POST z Telegrafa). Ten plik utrzymuje
-stare importy, zeby nie ruszac reszty kodu.
+Magazyn, normalizacja i endpoint znajdują się w application.gnmi_dialin,
+który obsługuje zarówno gnmic (dial-in), jak i dane przesyłane z Telegrafa.
 """
 from .gnmi_dialin import (  # noqa: F401
     STORE, TelemetryAccessUsers, TelemetryStore, create_telemetry_router,
@@ -15,4 +14,5 @@ __all__ = ["STORE", "TelemetryStore", "TelemetryAccessUsers",
 
 
 def get_store(ctx=None):
+    """Zwraca magazyn telemetrii z kontekstu aplikacji lub magazyn globalny."""
     return getattr(ctx, "telemetry_store", None) or STORE

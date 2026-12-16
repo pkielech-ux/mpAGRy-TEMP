@@ -1,4 +1,4 @@
-"""Konsola web MPAGR: logowanie, pasek statusu (cache/jobs), wykresy, bulk terminate."""
+"""Konsola web MPAGR: logowanie, pasek stanu, wykresy i rozłączanie sesji."""
 from __future__ import annotations
 
 from fastapi import APIRouter
@@ -87,11 +87,10 @@ pre{background:#0d1117;border:1px solid var(--bd);padding:10px;overflow:auto;bor
 .status{color:var(--dim);font-size:11px;display:flex;gap:10px;align-items:center}
 .status b{color:var(--fg);font-weight:600}
 
-/* fix-web-login-v2 */
 #login{display:flex}
 #login.hidden{display:none}
 
-/* v25: wykresy - login nie rozpycha ukladu */
+/* Wykresy: długi login nie rozpycha układu. */
 .grid2{grid-template-columns:repeat(auto-fit,minmax(520px,1fr))}
 .chart .row{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(70px,2.3fr) 112px;
   gap:8px;align-items:center;margin:3px 0;font-size:11px}
@@ -101,7 +100,7 @@ pre{background:#0d1117;border:1px solid var(--bd);padding:10px;overflow:auto;bor
   .grid2{grid-template-columns:1fr}
   .chart .row{grid-template-columns:minmax(0,1.2fr) 1.4fr 92px}
 }
-/* --- stats: donut + lista interfejsow + top rx/tx --- */
+/* Widok stats: wykres kołowy, lista interfejsów, top RX/TX. */
 .donut-wrap{display:flex;gap:16px;align-items:center}
 .donut-wrap svg{flex:0 0 140px}
 .donut-wrap .dnum{fill:var(--fg);font-size:24px;font-weight:700}
@@ -180,7 +179,7 @@ button.tiny{padding:2px 9px;font-size:11px}
     <button data-t="terminate">terminate</button><button data-t="logs">logs</button>
     
   </nav>
-  <button class="ghost" id="btn-refresh" title="wymus odczyt z routerow">odśwież cache</button>
+  <button class="ghost" id="btn-refresh" title="wymuś odczyt z routerów">odśwież cache</button>
   <span class="status" id="hdr-status"></span>
   <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
     <span class="status" id="who"></span>
@@ -232,7 +231,7 @@ const ICON={
   time:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
 };
 
-/* ---------------- HTTP ---------------- */
+/* HTTP */
 async function api(path,opts){
   opts=opts||{};
   opts.headers=Object.assign({},opts.headers||{});
@@ -283,7 +282,7 @@ function render(data,el){
   if(data.error) el.insertAdjacentHTML('beforeend',`<pre class="err">${esc(data.error)}</pre>`);
 }
 
-/* ---------------- wykresy ---------------- */
+/* Wykresy */
 function chartBars(title,rows,iLabel,iValue,cls){
   const values=rows.map(r=>parseFloat(r[iValue])||0);
   const max=Math.max.apply(null,[1].concat(values));
@@ -299,7 +298,7 @@ function chartBars(title,rows,iLabel,iValue,cls){
   return html+'</div>';
 }
 
-/* Top RX/TX: szerokie wykresy; pelny login oraz IP w opisie. */
+/* Top RX/TX: szerokie wykresy z pełnym loginem i IP. */
 function chartTraffic(title,rows,valueIndex,colorClass){
   const values=rows.map(r=>parseFloat(r[valueIndex])||0);
   const maximum=Math.max.apply(null,[1].concat(values));
@@ -324,7 +323,7 @@ function chartTraffic(title,rows,valueIndex,colorClass){
 }
 
 
-/* Akcje 24 h - czytelna lista godzin z liczba akcji (ok/err) */
+/* Akcje z 24 h: liczba akcji (ok/błąd) w każdej godzinie. */
 function chartActions(actions){
   const now=Date.now();
   const buckets=[];
@@ -561,13 +560,13 @@ function methodButtons(r){
   const router = esc(r.router || '');
 
   if(kind === 'accel'){
-    // Soft-router: rozłączanie wyłącznie przez telnet accel-ppp.
+    // accel-ppp: rozłączanie tylko przez telnet.
     return `<button class="icon r" data-act="term" data-login="${login}"
       data-ip="${ip}" data-method="telnet"
-      title="terminate przez Telnet na ${router}">${ICON.telnet}</button>`;
+      title="rozłącz przez Telnet na ${router}">${ICON.telnet}</button>`;
   }
 
-  // NE8000: zachowujemy RADIUS Disconnect oraz SSH cut.
+  // NE8000: RADIUS Disconnect albo SSH cut.
   return `<button class="icon r" data-act="term" data-login="${login}"
       data-ip="${ip}" data-method="radius"
       title="RADIUS Disconnect">${ICON.radius}</button>
@@ -576,7 +575,7 @@ function methodButtons(r){
       title="cut access-user przez SSH na ${router}">${ICON.ssh}</button>`;
 }
 
-/* ---------------- rozlaczanie ---------------- */
+/* Rozłączanie */
 const errText=x=>(x&&(x.error||x.reason||x.status))||'';
 function resultsHtml(res){
   const rows=(res&&res.results)||[];
@@ -653,7 +652,7 @@ function bulkProgressHtml(job){
         <div class="bulk-fill" style="width:${pct}%;background:${failed?'#d29922':'#238636'}"></div>
       </div>
       <div class="dim">${pct}% · aktualnie: <b>${esc(current)}</b></div>
-      <div class="dim" style="margin-top:6px">job: ${esc(job.id||'-')}</div>
+      <div class="dim" style="margin-top:6px">zadanie: ${esc(job.id||'-')}</div>
     </div>`;
 }
 
@@ -705,7 +704,7 @@ async function pollBulkJob(jobId, container, button){
       }
 
       toast(
-        `<b>Bulk zakończony:</b> ${ok} OK`+
+        `<b>Rozłączanie zbiorcze zakończone:</b> ${ok} OK`+
         (failed?` <span class="err">${failed} błędów</span>`:''),
         failed?'err':''
       );
@@ -716,7 +715,7 @@ async function pollBulkJob(jobId, container, button){
     if(Date.now()-started>15*60*1000){
       if(button) button.disabled=false;
       toast(
-        `<span class="warn">Bulk ${esc(jobId)} przekroczył 15 minut</span>`,
+        `<span class="warn">Rozłączanie zbiorcze (zadanie ${esc(jobId)}) trwa ponad 15 minut</span>`,
         'warn'
       );
       return null;
@@ -766,7 +765,7 @@ async function bulkTerminate(logins,btn){
   const jobId=response.job_id||(response.jobs||[])[0];
   if(!jobId){
     if(btn) btn.disabled=false;
-    toast('<span class="err">API nie zwróciło job_id dla bulk</span>','err');
+    toast('<span class="err">API nie zwróciło identyfikatora zadania zbiorczego</span>','err');
     return;
   }
 
@@ -776,7 +775,7 @@ async function bulkTerminate(logins,btn){
 async function routerMassTerminate(btn){
   const rn=($('#rw')&&$('#rw').value)||'';
   if(!rn){ toast('<span class="warn">wybierz router w filtrze powyżej</span>','warn'); return; }
-  if(!confirm('Rozłączyć WSZYSTKICH klientów z '+rn+' (jedno logowanie)?')) return;
+  if(!confirm('Rozłączyć wszystkich klientów z '+rn+' (jedno logowanie)?')) return;
   if(btn) btn.disabled=true;
   try{
     const res=await api('/diag/terminate',{method:'POST',
@@ -800,7 +799,7 @@ async function showAction(id){
   const box=document.createElement('div'); render(data,box); openModal(box.innerHTML);
 }
 
-/* ---------------- timeline ---------------- */
+/* Timeline */
 function axisTicks(from,to){
   const span=to-from; let step=86400000;
   if(span<=86400000) step=3600000;
@@ -841,7 +840,7 @@ function drawTimeline(data,el){
   el.insertAdjacentHTML('beforeend',`<div class="tl">${html}</div>`);
 }
 
-/* ---------------- widoki ---------------- */
+/* Widoki */
 const SESS_COLS=[['username','login'],['pppoe_ip','ip'],['pppoe_ip6','ip6 /64'],
   ['pppoe_ip6_dp','ip6 PD'],['user_group','User-Group'],['iface','iface'],['band','band'],
   ['uptime_human','uptime'],['router','router'],['router_group','grupa'],
@@ -857,7 +856,7 @@ const views={
   stats: async el=>{
     const d=await api('/diag/stats');
     const tables=d.tables||[];
-    // tabele rysowane jako wykresy nie moga sie dublowac pod spodem
+    // Tabele pokazane jako wykresy są pomijane poniżej.
     const skip=/^(routery|interfejsy|uptime|top 10)/i;
     el.innerHTML='';
     render({kv:d.kv, notes:d.notes, error:d.error,
@@ -995,8 +994,8 @@ const views={
     el.innerHTML=`<form id="fnat">
       <select id="nmode">
         <option value="client">po IP klienta</option>
-        <option value="find">publiczny IP + port → find</option>
-        <option value="lookup">publiczny IP + port → lookup</option>
+        <option value="find">publiczny IP + port (find)</option>
+        <option value="lookup">publiczny IP + port (lookup)</option>
       </select>
       <input id="ip" placeholder="FramedIPAddress klienta" size="18">
       <input id="pip" placeholder="publiczny IP (NATPublicAddress)" size="20">
@@ -1056,7 +1055,7 @@ const views={
   },
 
   log: async el=>{
-    // Stary przycisk "log" przekierowuje do zintegrowanego widoku logs.
+    // Widok "log" przekierowuje do "logs".
     switchView("logs");
   }
 
@@ -1091,8 +1090,8 @@ async function runShow(ev){
     const returned=d.returned===undefined?rows.length:d.returned;
 
     out.innerHTML=
-      `<h3>sessions — ${returned} z ${d.count}</h3>`+
-      `<p class="dim">sort: ${esc(d.sort)} ${esc(d.direction)} · `+
+      `<h3>sesje — ${returned} z ${d.count}</h3>`+
+      `<p class="dim">sortowanie: ${esc(d.sort)} ${esc(d.direction)} · `+
       `limit: ${esc(d.limit)}</p>`;
 
     (d.notes||[]).forEach(n=>{
@@ -1184,7 +1183,7 @@ function clientActions(session, ident){
   if(kind === 'accel'){
     return `<button class="icon r" data-act="term" data-login="${login}"
       data-ip="${ip}" data-method="telnet"
-      title="terminate przez Telnet">${ICON.telnet}</button>
+      title="rozłącz przez Telnet">${ICON.telnet}</button>
       <button class="ghost" data-act="timeline" data-ident="${login}">timeline</button>`;
   }
 
@@ -1252,7 +1251,7 @@ async function runClient(ev){
     render(data,output);
 
     const session=data.session||{};
-    const login=session.username||ident;                 /* PRZED loadGrafana() */
+    const login=session.username||ident;                 /* potrzebne do loadGrafana() */
     const kind=String(session.router_kind||'').toLowerCase();
 
     const box=$('#act');
@@ -1339,7 +1338,7 @@ function natRender(el,d){
         `<td class="${r.active?'ok':'dim'}">${esc(stan)}</td>`+
         `<td class="r">${esc(r.minutes===null||r.minutes===undefined?'-':r.minutes)}</td>`+
         `<td class="c">`+
-        (r.framed_ip?`<button class="icon" data-act="client" data-ident="${esc(r.framed_ip)}" title="client show ${esc(r.framed_ip)}">${ICON.diag}</button>`:'')+
+        (r.framed_ip?`<button class="icon" data-act="client" data-ident="${esc(r.framed_ip)}" title="diagnostyka klienta ${esc(r.framed_ip)}">${ICON.diag}</button>`:'')+
         (r.session_id?`<button class="icon" data-act="natsess" data-id="${esc(r.session_id)}" title="przypisania portów tej sesji">${ICON.time}</button>`:'')+
         `</td></tr>`;
     });
@@ -1383,7 +1382,7 @@ async function runActions(ev){
   try{
     const n=$('#n')?$('#n').value:100;
     const d=await api('/actions?limit='+encodeURIComponent(n));
-    out.innerHTML=`<h3>actions — ${d.actions.length}</h3>`;
+    out.innerHTML=`<h3>akcje — ${d.actions.length}</h3>`;
     if(!d.actions.length){ out.insertAdjacentHTML('beforeend','<p class="dim">(brak akcji)</p>'); return false; }
     let html='<table><thead><tr><th>czas</th><th>id</th><th>kind</th><th>login</th><th>ip</th>'+
       '<th>metoda</th><th>status</th><th class="r">ms</th><th>nas</th><th>błąd</th></tr></thead><tbody>';
@@ -1431,7 +1430,7 @@ async function runLogs(ev){
     if(!lines.length){
       out.innerHTML='<p class="dim">brak wpisów dla wybranego zakresu</p>';
     }else{
-      // Tekst jest escapowany przed wstawieniem do HTML.
+      // esc() zabezpiecza treść logu przed interpretacją jako HTML.
       out.innerHTML='<pre class="log-results">'+esc(lines.join('\n'))+'</pre>';
     }
 
@@ -1452,12 +1451,12 @@ function downloadLogs(){
   const button=$('#logs-download');
   if(!button||button.disabled) return;
   const query=button.dataset.query||'';
-  // Ten sam endpoint i dokładnie te same filtry, co wyświetlony wynik.
+  // Te same filtry co dla wyświetlonego wyniku.
   window.location.href='/logs/download?'+query+
     '&fmt='+encodeURIComponent($('#lf') ? $('#lf').value : 'log');
 }
 
-/* ---------------- nawigacja ---------------- */
+/* Nawigacja */
 function gotoView(name){
   const b=document.querySelector(`nav button[data-t="${name}"]`);
   if(b) b.click();
@@ -1493,10 +1492,10 @@ document.addEventListener('click', async ev=>{
     const list=document.querySelector('[data-iflist="'+more.dataset.ifmore+'"]');
     if(list){
       const hidden=list.querySelectorAll('.ifhidden');
-      if(hidden.length){                       // rozwin
+      if(hidden.length){                       // rozwiń
         hidden.forEach(r=>r.classList.remove('ifhidden'));
         more.textContent='mniej';
-      }else{                                   // zwin do 10
+      }else{                                   // zwiń do 10
         Array.from(list.children).forEach((r,i)=>{
           if(i>=10) r.classList.add('ifhidden');
         });
@@ -1534,7 +1533,7 @@ document.addEventListener('click', async ev=>{
   else if(act==='action'){ await showAction(el.dataset.id); }
 });
 
-/* ---------------- status (cache/jobs) ---------------- */
+/* Status (cache/jobs) */
 function setWho(principal){
   if(!principal){ $('#who').textContent=''; return; }
   $('#who').textContent=principal.name+' ('+principal.method+
@@ -1545,8 +1544,8 @@ async function refreshStatus(){
     const s=await api('/ui/status');
     $('#hdr-status').innerHTML=
       `sesje <b>${s.sessions}</b> · cache <b>${s.cache_age===null?'-':s.cache_age+'s'}</b>`+
-      ` · joby <b>${s.jobs}</b>`+
-      (s.blocked?' · <span class="err">LOCKED</span>':'')+
+      ` · zadania <b>${s.jobs}</b>`+
+      (s.blocked?' · <span class="err">ZABLOKOWANY</span>':'')+
       (s.ppp?` · <span class="dim">${esc(s.ppp)}</span>`:'');
   }catch(e){
     try{
@@ -1561,7 +1560,7 @@ function startStatus(){
   window._statusTimer=setInterval(refreshStatus,5000);
 }
 
-/* ---------------- logowanie / start ---------------- */
+/* Logowanie / start */
 function showLogin(){ $('#login').style.display='flex';
   if(document.activeElement!==$('#lu')) $('#lu').focus(); }
 function hideLogin(){ $('#login').style.display='none'; }
@@ -1591,7 +1590,7 @@ $('#login-form').onsubmit=async ev=>{
     await api('/ui/login',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({user:$('#lu').value.trim(),password:$('#lp').value})});
     $('#lp').value='';
-    await boot();                       // <- od razu laduje widok (bez F5)
+    await boot();                       // ładuje widok bez przeładowania strony
     toast('<b>Zalogowano</b>');
   }catch(e){ $('#lerr').textContent=e.message; }
   finally{ if(btn) btn.disabled=false; }
@@ -1621,14 +1620,17 @@ boot();
 
 
 def create_web_router(ctx) -> APIRouter:
+    """Buduje router konsoli web."""
     router = APIRouter()
 
     @router.get("/ui", response_class=HTMLResponse, include_in_schema=False)
     def ui():
+        """Zwraca stronę konsoli web."""
         return PAGE
 
     @router.get("/", include_in_schema=False)
     def root():
+        """Zwraca nazwę usługi i adresy konsoli oraz dokumentacji."""
         return {"service": "mpagr", "ui": "/ui", "docs": "/docs"}
 
     return router

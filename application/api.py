@@ -1,4 +1,4 @@
-"""API + konsola web MPAGR: multi-API-key, sesje cookie, TACACS, logi, bulk terminate."""
+"""API HTTP i konsola web MPAGR: klucze API, sesje cookie, TACACS, logi i rozłączanie zbiorcze."""
 from __future__ import annotations
 
 import io
@@ -24,13 +24,15 @@ from .grafana_proxy import create_grafana_router
 
 
 
-# ------------------------------------------------------------------ modele
+# Modele
 class LoginRequest(BaseModel):
+    """Dane logowania do konsoli web."""
     user: str
     password: str
 
 
 class CoaRequest(BaseModel):
+    """Parametry zmiany prędkości (CoA)."""
     login: Optional[str] = None
     ip: Optional[str] = None
     down: Optional[int] = None
@@ -39,6 +41,7 @@ class CoaRequest(BaseModel):
 
 
 class DisconnectRequest(BaseModel):
+    """Parametry rozłączenia klienta."""
     login: Optional[str] = None
     ip: Optional[str] = None
     reason: Optional[str] = "api"
@@ -46,11 +49,13 @@ class DisconnectRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
+    """Lista routerów do odświeżenia."""
     routers: Optional[list[str]] = None
     wait: bool = False
 
 
 class TerminateRequest(BaseModel):
+    """Parametry rozłączenia sesji pasujących do kryterium."""
     field: str = "login"
     match: str
     router: Optional[str] = None
@@ -61,12 +66,14 @@ class TerminateRequest(BaseModel):
 
 
 class BulkTerminateRequest(BaseModel):
+    """Lista loginów do rozłączenia zbiorczego."""
     logins: list[str] = Field(default_factory=list)
     method: str = "auto"
     router: Optional[str] = None
     dry_run: Optional[bool] = None
 
 def _log_files(limit_files=10):
+    """Zwraca pliki logów od najnowszego."""
     cfg_dir = resolve("log")
     files = []
     try:
@@ -79,6 +86,7 @@ def _log_files(limit_files=10):
 
 
 def _parse_time(value):
+    """Zamienia datę tekstową lub liczbę na znacznik czasu; None, gdy się nie da."""
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)):
@@ -97,6 +105,7 @@ def _parse_time(value):
 
 
 def _read_logs(start=None, end=None, limit=200000, pattern=None):
+    """Czyta linie logów z zadanego zakresu czasu, opcjonalnie filtrowane tekstem."""
     lines = []
     start = _parse_time(start)
     end = _parse_time(end)
@@ -124,10 +133,11 @@ def _read_logs(start=None, end=None, limit=200000, pattern=None):
     return lines
 
 
-# ------------------------------------------------------------------ app
+# Aplikacja
 def create_app(app_ctx) -> FastAPI:
+    """Buduje aplikację FastAPI z API i konsolą web."""
     api = FastAPI(title="MPAGR API", version=app_ctx.status()["version"],
-                  description="Sesje PPPoE + diagnostyka + konsola web (MULTIPLAY)")
+                  description="Sesje PPPoE, diagnostyka i konsola web (MULTIPLAY)")
     logger = app_ctx.logger
     cache = app_ctx.cache
     diag = app_ctx.diag
@@ -136,24 +146,25 @@ def create_app(app_ctx) -> FastAPI:
     cfg = app_ctx.cfg or {}
     api_cfg = cfg.get("api", {}) or {}
 
-    # v26: gzip (28 MB -> ~2 MB)
+    # Kompresja gzip; duże listy sesji zmniejszają się z około 28 MB do 2 MB.
     try:
         from starlette.middleware.gzip import GZipMiddleware
         api.add_middleware(GZipMiddleware, minimum_size=2048)
     except Exception as _exc:
-        logger.display("e3", "gzip middleware: %s" % _exc, "API")
+        logger.display("e3", "nie włączono kompresji gzip: %s" % _exc, "API")
     
 
-    # -------------------------------------------------------------- auth
+    # Uwierzytelnianie
     def principal_of(request: Request, x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
                      authorization: Optional[str] = Header(None)) -> Optional:
+        """Ustala tożsamość z klucza API lub ciasteczka sesji; None, gdy uwierzytelnianie jest wyłączone."""
         key = x_api_key
         if not key and authorization and authorization.lower().startswith("bearer "):
             key = authorization[7:].strip()
         if key:
             found = auth.identify_api_key(key)
             if found is None:
-                raise HTTPException(status_code=401, detail="invalid API key")
+                raise HTTPException(status_code=401, detail="nieprawidłowy klucz API")
             return found
         token = request.cookies.get(auth.sessions.cookie)
         if token:
@@ -165,34 +176,38 @@ def create_app(app_ctx) -> FastAPI:
         raise HTTPException(status_code=401, detail="wymagane logowanie lub klucz API")
 
     def require(scope):
+        """Buduje zależność sprawdzającą uprawnienie."""
         def dependency(principal=Depends(principal_of)):
+            """Odrzuca żądanie bez wymaganego uprawnienia."""
             if principal is not None and not principal.allows(scope):
                 raise HTTPException(status_code=403,
-                                    detail="brak uprawnien (%s) dla %s" % (scope, principal.label()))
+                                    detail="brak uprawnień (%s) dla %s" % (scope, principal.label()))
             return principal
         return dependency
 
     read = Depends(require("read"))
     write = Depends(require("terminate"))
 
-    # -------------------------------------------------------------- logowanie web
+    # Logowanie web
     @api.post("/ui/login")
     def ui_login(body: LoginRequest, request: Request, response: Response):
+        """Loguje użytkownika i ustawia ciasteczko sesji."""
         remote = request.client.host if request.client else ""
         principal = auth.authenticate(body.user, body.password, rem_addr=remote, port="web")
         if principal is None:
-            raise HTTPException(status_code=401, detail="nieprawidlowy login lub haslo")
+            raise HTTPException(status_code=401, detail="nieprawidłowy login lub hasło")
         token = auth.sessions.create(principal)
         response.set_cookie(auth.sessions.cookie, token, httponly=True, samesite="lax",
                             secure=auth.sessions.secure, max_age=auth.sessions.ttl,
                             path="/")
         auth.account_login(principal, "start", rem_addr=remote)
-        logger.display("p1", "web login %s (%s) z %s" % (principal.label(),
+        logger.display("p1", "logowanie web: %s (%s) z %s" % (principal.label(),
                                                          principal.method, remote), "AUTH")
         return {"status": "ok", "principal": principal.to_dict(), "token": token}
 
     @api.post("/ui/logout")
     def ui_logout(response: Response, principal=Depends(principal_of)):
+        """Wylogowuje użytkownika."""
         response.delete_cookie(auth.sessions.cookie, path="/")
         if principal is not None:
             auth.account_login(principal, "stop")
@@ -200,12 +215,13 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.get("/me", dependencies=[read])
     def me(principal=Depends(principal_of)):
+        """Zwraca dane zalogowanego użytkownika i stan uwierzytelniania."""
         return {"principal": principal.to_dict() if principal else None,
                 "auth": auth.health()}
 
     @api.get("/ui/status", dependencies=[read])
     def ui_status():
-        """Lekki status dla paska konsoli web (bez dotykania baz danych)."""
+        """Zwraca skrócony stan dla paska konsoli web (bez zapytań do baz danych)."""
         try:
             jobs = app_ctx.jobs.size()
         except Exception:
@@ -214,26 +230,30 @@ def create_app(app_ctx) -> FastAPI:
                 "blocked": Mem.blocked(),
                 "ppp": getattr(app_ctx.ppp, "last_summary", None)}
 
-    # -------------------------------------------------------------- status
+    # Stan
     @api.get("/health", dependencies=[read])
     def health():
+        """Zwraca stan usługi."""
         data = app_ctx.status()
         data["auth"] = auth.health()
         return data
 
     @api.get("/routers", dependencies=[read])
     def routers():
+        """Zwraca stan routerów."""
         return app_ctx.routers.status()
 
     @api.get("/config/routers", dependencies=[read])
     def config_routers():
+        """Zwraca listę skonfigurowanych routerów."""
         return {"routers": diag.routers()}
 
-    # -------------------------------------------------------------- sesje
+    # Sesje
     @api.get("/sessions", dependencies=[read])
     def sessions(router: Optional[str] = None, login: Optional[str] = None,
                  ip: Optional[str] = None, include_raw: bool = False,
                  limit: int = Query(100, le=5000)):
+        """Zwraca sesje z pamięci podręcznej, opcjonalnie dla adresu IP, loginu lub routera."""
         if ip:
             session = cache.get(ip)
             if session and not include_raw:
@@ -253,6 +273,7 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.get("/sessions/{ip}", dependencies=[read])
     def session(ip: str, include_raw: bool = True):
+        """Zwraca sesję o podanym adresie IP."""
         result = cache.get(ip)
         if result is None:
             raise HTTPException(status_code=404, detail="brak sesji w cache")
@@ -262,26 +283,31 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.get("/diff", dependencies=[read])
     def last_diff():
+        """Zwraca wynik ostatniego porównania sesji."""
         data = app_ctx.state.get_json("last_diff")
         if data is None:
-            raise HTTPException(status_code=404, detail="brak wyniku porownania")
+            raise HTTPException(status_code=404, detail="brak wyniku porównania")
         return data
 
     @api.get("/actions", dependencies=[read])
     def actions(limit: int = 50):
+        """Zwraca ostatnie akcje."""
         return {"count": limit, "actions": app_ctx.action_log.last(limit)}
 
     @api.get("/actions/{action_id}", dependencies=[read])
     def action_detail(action_id: str):
+        """Zwraca szczegóły akcji."""
         return diag.action(action_id)
 
     @api.get("/diag/action/{action_id}", dependencies=[read])
     def diag_action(action_id: str):
+        """Zwraca szczegóły akcji."""
         return diag.action(action_id)
 
-    # -------------------------------------------------------------- diagnostyka
+    # Diagnostyka
     @api.get("/diag/stats", dependencies=[read])
     def diag_stats():
+        """Zwraca statystyki sesji."""
         return diag.stats()
 
     @api.get("/diag/sessions", dependencies=[read])
@@ -293,10 +319,11 @@ def create_app(app_ctx) -> FastAPI:
         sort: str = "uptime",
         direction: str = "desc",
     ):
+        """Wyszukuje sesje według pola i frazy."""
         if 0 < len(match.strip()) < 2:
             raise HTTPException(
                 status_code=422,
-                detail="fraza za krotka (min. 2 znaki albo puste = wszystkie)",
+                detail="fraza za krótka (minimum 2 znaki; puste pole oznacza wszystkie)",
             )
         try:
             return diag.show(
@@ -313,31 +340,36 @@ def create_app(app_ctx) -> FastAPI:
     @api.get("/diag/client/{ident}", dependencies=[read])
     def diag_client(ident: str, days: Optional[int] = None, include_raw: bool = False,
                     history: Optional[int] = None):
+        """Zwraca diagnostykę klienta."""
         return diag.client(ident, days=days, include_raw=include_raw, history=history)
 
     @api.get("/diag/history/{ident}", dependencies=[read])
     def diag_history(ident: str, limit: int = 25):
+        """Zwraca historię klienta."""
         return diag.history(ident, limit=limit)
 
     @api.get("/diag/timeline/{ident}", dependencies=[read])
     def diag_timeline(ident: str, days: Optional[int] = None):
+        """Zwraca oś czasu klienta."""
         return diag.timeline(ident, days=days)
 
     @api.get("/diag/history_mysql/{ident}", dependencies=[read])
     def diag_history_mysql(ident: str, hours: int = 24,
                            limit: int = Query(5000, le=20000)):
+        """Zwraca pomiary klienta z bazy historii."""
         from . import history as hist
         store = hist.attach(app_ctx.cfg, app_ctx.logger)
         if store is None:
-            raise HTTPException(status_code=503, detail="history_db nieaktywne")
+            raise HTTPException(status_code=503, detail="baza historii (history_db) jest nieaktywna")
         since = time.time() - hours * 3600
         rows = store.series(ident, since_ts=since, limit=limit)
         return {"ident": ident, "hours": hours, "count": len(rows),
                 "health": store.health(), "rows": rows}
 
-    # -------------------------------------------------------------- terminate
+    # Rozłączanie
     @api.post("/diag/terminate", dependencies=[write])
     def diag_terminate(body: TerminateRequest, principal=Depends(principal_of)):
+        """Rozłącza sesje pasujące do kryterium, od razu albo przez kolejkę."""
         if body.field == "router" and not bool(
                 (app_ctx.cfg.get("safety") or {}).get("allow_router_cut", False)
         ):
@@ -361,6 +393,7 @@ def create_app(app_ctx) -> FastAPI:
     @api.post("/diag/terminate/bulk", dependencies=[write])
     def diag_terminate_bulk(body: BulkTerminateRequest,
                             principal=Depends(principal_of)):
+        """Zleca rozłączenie listy loginów (maksymalnie 500)."""
         logins = [
             str(value).strip()
             for value in (body.logins or [])
@@ -369,7 +402,7 @@ def create_app(app_ctx) -> FastAPI:
         logins = list(dict.fromkeys(logins))
 
         if not logins:
-            raise HTTPException(status_code=422, detail="brak loginow")
+            raise HTTPException(status_code=422, detail="nie podano loginów")
         if len(logins) > 500:
             raise HTTPException(
                 status_code=422,
@@ -388,7 +421,7 @@ def create_app(app_ctx) -> FastAPI:
         if not job:
             raise HTTPException(
                 status_code=500,
-                detail="nie udalo sie utworzyc zadania bulk",
+                detail="nie udało się utworzyć zadania zbiorczego",
             )
 
         progress = {
@@ -415,10 +448,10 @@ def create_app(app_ctx) -> FastAPI:
             "poll": "/jobs/%s" % job.get("id"),
         }
 
-    # -------------------------------------------------------------- NAT444
+    # NAT444
     @api.post("/diag/refresh", dependencies=[write])
     def diag_refresh(router: Optional[str] = None):
-        """Wymuszone odswiezenie cache sesji (wszystkie routery albo jeden)."""
+        """Wymusza odświeżenie sesji ze wszystkich routerów albo z jednego."""
         try:
             return app_ctx.diag_refresh(router)
         except Exception as exc:
@@ -427,6 +460,7 @@ def create_app(app_ctx) -> FastAPI:
     @api.get("/nat444", dependencies=[read])
     def nat444(ip: str, days: Optional[int] = None, limit: int = Query(200, le=1000),
                active_only: bool = False):
+        """Zwraca przypisania NAT444 dla adresu klienta."""
         return diag.nat444(ip, days=days, limit=limit, active_only=active_only)
 
     @api.get("/nat444/find", dependencies=[read])
@@ -436,6 +470,7 @@ def create_app(app_ctx) -> FastAPI:
         when: Optional[str] = None,
         limit: int = Query(500, ge=1, le=2000),
     ):
+        """Wyszukuje klienta po publicznym IP i porcie (funkcja nat444_find)."""
         try:
             return diag.nat444_find(
                 public_ip, port, when=when, limit=limit
@@ -451,6 +486,7 @@ def create_app(app_ctx) -> FastAPI:
         when: Optional[str] = None,
         limit: int = Query(500, ge=1, le=2000),
     ):
+        """Wyszukuje klienta po publicznym IP i porcie (procedura nat444_lookup)."""
         try:
             return diag.nat444_lookup(
                 public_ip, port, when=when, limit=limit
@@ -461,16 +497,19 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.get("/nat444/session/{session_id}", dependencies=[read])
     def nat444_session_api(session_id: str, limit: int = Query(500, ge=1, le=2000)):
+        """Zwraca przypisania portów dla sesji."""
         return app_ctx.db.nat444_session(session_id, limit=limit)
 
 
-    # -------------------------------------------------------------- logi
+    # Logi
     @api.get("/log", dependencies=[read])
     def log(limit: int = 200):
+        """Zwraca ostatnie linie logu."""
         return {"lines": logger.recent(limit)}
 
     @api.get("/logs/meta", dependencies=[read])
     def logs_meta():
+        """Zwraca listę plików logów."""
         files = []
         for path in _log_files(20):
             try:
@@ -486,6 +525,7 @@ def create_app(app_ctx) -> FastAPI:
     def logs_search(start: Optional[str] = None, end: Optional[str] = None,
                     pattern: Optional[str] = None,
                     limit: int = Query(20000, le=200000)):
+        """Wyszukuje wpisy w logach."""
         lines = _read_logs(start, end, limit=limit, pattern=pattern)
         return {"count": len(lines), "lines": lines, "truncated": len(lines) >= limit}
 
@@ -493,6 +533,7 @@ def create_app(app_ctx) -> FastAPI:
     def logs_download(start: Optional[str] = None, end: Optional[str] = None,
                       pattern: Optional[str] = None, fmt: str = "log",
                       limit: int = Query(200000, le=1000000)):
+        """Zwraca wynik wyszukiwania logów jako plik."""
         lines = _read_logs(start, end, limit=limit, pattern=pattern)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         ext = "txt" if str(fmt).lower() in ("txt", "text") else "log"
@@ -505,15 +546,17 @@ def create_app(app_ctx) -> FastAPI:
                                  headers={"Content-Disposition":
                                           'attachment; filename="%s"' % name})
 
-    # -------------------------------------------------------------- zadania
+    # Zadania
     @api.post("/coa", dependencies=[write])
     def coa(body: CoaRequest):
+        """Zleca zmianę prędkości (CoA) dla loginu lub adresu IP."""
         if not body.login and not body.ip:
             raise HTTPException(status_code=422, detail="podaj login albo ip")
         return _job_response(app_ctx.jobs.submit("coa", body.model_dump(), wait=body.wait))
 
     @api.post("/disconnect", dependencies=[write])
     def disconnect(body: DisconnectRequest):
+        """Zleca rozłączenie klienta."""
         if not body.login and not body.ip:
             raise HTTPException(status_code=422, detail="podaj login albo ip")
         return _job_response(app_ctx.jobs.submit("disconnect", body.model_dump(),
@@ -521,19 +564,23 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.post("/poll", dependencies=[write])
     def poll(wait: bool = True):
+        """Zleca odczyt sesji z routerów."""
         return _job_response(app_ctx.jobs.submit("poll", {}, wait=wait))
 
     @api.post("/refresh", dependencies=[write])
     def refresh(body: RefreshRequest):
+        """Zleca odświeżenie wybranych routerów."""
         return _job_response(app_ctx.jobs.submit("refresh", body.model_dump(),
                                                  wait=body.wait))
 
     @api.get("/jobs", dependencies=[read])
     def jobs(limit: int = 25):
+        """Zwraca ostatnie zadania."""
         return {"jobs": app_ctx.jobs.recent(limit)}
 
     @api.get("/jobs/{job_id}", dependencies=[read])
     def job(job_id: str):
+        """Zwraca stan zadania, dla rozłączania zbiorczego także postęp."""
         found = app_ctx.jobs.get(job_id)
         if found is None:
             raise HTTPException(status_code=404, detail="nieznany job_id")
@@ -545,11 +592,10 @@ def create_app(app_ctx) -> FastAPI:
             except Exception:
                 progress = {}
 
-            # Progres jest nadpisywany przez worker, więc bierzemy go z Redisa,
-            # a nie z niezmiennego rekordu joba.
+            # Postęp zapisuje worker w Redisie; rekord zadania się nie zmienia.
             found.update(progress)
 
-            # Na wypadek braku zapisu postępu nie tracimy wyniku końcowego.
+            # Gdy brak zapisu postępu, liczby pochodzą z wyniku końcowego.
             result = found.get("result") or {}
             if result:
                 found.setdefault("count", result.get("count"))
@@ -588,9 +634,10 @@ def create_app(app_ctx) -> FastAPI:
         return found
 
 
-    # -------------------------------------------------------------- grafana
+    # Grafana
     @api.get("/grafana/config", dependencies=[read])
     def grafana_config():
+        """Zwraca ustawienia Grafany używane przez konsolę."""
         g = cfg.get("grafana") or {}
         return {"enabled": bool(g.get("enabled", False)),
                 "url": g.get("url"),
@@ -605,6 +652,7 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.get("/grafana/panels", dependencies=[read])
     def grafana_panels():
+        """Zwraca panele dostępne na skonfigurowanym dashboardzie Grafany."""
         import urllib.request
         g = cfg.get("grafana") or {}
         base = (g.get("url") or "").rstrip("/")
@@ -626,6 +674,7 @@ def create_app(app_ctx) -> FastAPI:
         panels = []
 
         def walk(items):
+            """Zbiera panele, także z wierszy."""
             for item in (items or []):
                 if item.get("type") == "row":
                     walk(item.get("panels"))
@@ -640,15 +689,16 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.get("/grafana/embed/{login}", dependencies=[read])
     def grafana_embed(login: str, range: str = "1d"):
+        """Zwraca adresy paneli Grafany dla loginu."""
         import time as _t
         from urllib.parse import quote
 
         g = cfg.get("grafana") or {}
         if not g.get("enabled"):
-            raise HTTPException(status_code=404, detail="Grafana wylaczona")
+            raise HTTPException(status_code=404, detail="Grafana jest wyłączona")
         if not g.get("url") or not g.get("dashboard_uid"):
             raise HTTPException(status_code=500,
-                                detail="brak grafana.url/dashboard_uid w config")
+                                detail="brak grafana.url/dashboard_uid w konfiguracji")
 
         base = str(g["url"]).rstrip("/")
         uid = str(g["dashboard_uid"])
@@ -689,20 +739,23 @@ def create_app(app_ctx) -> FastAPI:
                 "login": user_login, "from_ms": from_ms, "to_ms": to_ms,
                 "ranges": list(ranges_map.keys()), "panels": panels}
 
-    # -------------------------------------------------------------- mem
+    # Zmienne sterujące
     @api.get("/mem", dependencies=[read])
     def mem():
+        """Zwraca zmienne sterujące, blokadę i czas działania."""
         return {"mem": Mem.multi, "blocked": Mem.blocked(), "uptime": Mem.uptime()}
 
     @api.post("/mem/{key}", dependencies=[Depends(require("admin"))])
     def mem_set(key: str, value: str, principal=Depends(principal_of)):
+        """Ustawia zmienną sterującą."""
         Mem.set(key, value)
-        logger.display("p1", "mem set %s=%s przez %s"
+        logger.display("p1", "zmienna mem %s=%s ustawiona przez: %s"
                        % (key, value, principal.label() if principal else "?"), "API")
         return {"key": key, "value": Mem.get(key), "blocked": Mem.blocked()}
 
     @api.exception_handler(RedisError)
     async def redis_error_handler(request: Request, exc: RedisError):
+        """Zwraca 503, gdy Redis jest niedostępny."""
         logger.log("exception", "Redis %s: %s" % (request.url.path, exc), "API")
         return JSONResponse(
             status_code=503,
@@ -715,11 +768,12 @@ def create_app(app_ctx) -> FastAPI:
     from .docs_web import create_docs_router
     api.include_router(create_docs_router(app_ctx))
 
-    # --------------------------------------------------------------- metryki
+    # Metryki
     @api.get("/metrics", include_in_schema=False)
     def metrics_endpoint(request: Request):
+        """Zwraca metryki Prometheus."""
         if not metrics_enabled(cfg):
-            raise HTTPException(status_code=404, detail="metryki wylaczone")
+            raise HTTPException(status_code=404, detail="metryki są wyłączone")
         if not metrics_open(cfg):
             principal_of(request)
         return Response(content=render_metrics(app_ctx, cfg),
@@ -731,7 +785,7 @@ def create_app(app_ctx) -> FastAPI:
     return api
 
 def _slim_nat444(payload):
-    """Wersja bez warstwy prezentacji - dla automatow (skrypty, librenms itp.)."""
+    """Zwraca wynik NAT444 bez pól prezentacyjnych, dla skryptów."""
     return {"public_ip": payload.get("public_ip"), "port": payload.get("port"),
             "when": payload.get("when"), "session_id": payload.get("session_id"),
             "session": payload.get("session_id"),
@@ -740,12 +794,13 @@ def _slim_nat444(payload):
             "notes": payload.get("notes"), "error": payload.get("error")}
 
 def _job_response(job: dict):
+    """Buduje odpowiedź API dla zleconego zadania."""
     if job is None:
-        raise HTTPException(status_code=500, detail="nie udalo sie utworzyc zadania")
+        raise HTTPException(status_code=500, detail="nie udało się utworzyć zadania")
     payload = {"job_id": job.get("id"), "kind": job.get("kind"), "status": job.get("status")}
     if job.get("status") in ("done", "error"):
         payload["result"] = job.get("result") or job.get("error")
     else:
         payload["poll"] = "/jobs/%s" % job.get("id")
-        payload["info"] = "zadanie w kolejce - odpytaj o wynik po job_id"
+        payload["info"] = "zadanie w kolejce; wynik jest dostępny pod job_id"
     return payload

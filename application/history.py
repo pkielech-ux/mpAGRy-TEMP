@@ -1,8 +1,7 @@
-"""Trwala historia sesji PPPoE w MySQL - przezywa restart Redisa/maszyny.
+"""Trwała historia sesji PPPoE w MySQL, zachowywana po restarcie Redisa i serwera.
 
-Zapis jest throttlingowany:
-  * probka leci gdy zmienil sie "odcisk" (adresacja/band/stan/router),
-  * albo minelo `flush_seconds` od ostatniej probki danego loginu.
+Próbka loginu jest zapisywana, gdy zmieni się adresacja, band, stan lub router,
+albo gdy od poprzedniej próbki minęło flush_seconds.
 
 Konfiguracja (data/config.json):
   "history_db": {
@@ -44,7 +43,9 @@ CREATE TABLE IF NOT EXISTS {table} (
 
 
 class HistoryDB:
+    """Zapisuje i odczytuje próbki sesji w tabeli historii."""
     def __init__(self, config, logger=None):
+        """Wczytuje ustawienia history_db; niedozwoloną nazwę tabeli zastępuje domyślną."""
         self.config = config or {}
         cfg = (config or {}).get("history_db") or {}
         self.logger = logger
@@ -63,15 +64,17 @@ class HistoryDB:
         self._last_prune = 0.0
         self.last_error = None
 
-    # ---------------------------------------------------------------- connect
     def _mysql_cfg(self):
+        """Zwraca parametry połączenia wybranej bazy MySQL."""
         return ((self.config or {}).get("mysql") or {}).get(self.database) or {}
 
     def _log(self, level, text):
+        """Przekazuje komunikat do loggera, jeśli jest ustawiony."""
         if self.logger is not None:
             self.logger.display(level, text, "HISTORY")
 
     def _connect(self):
+        """Zwraca otwarte połączenie, w razie potrzeby łącząc ponownie; przy błędzie None."""
         if self._conn is not None:
             try:
                 if self._conn.is_connected():
@@ -81,7 +84,7 @@ class HistoryDB:
             self._close()
         cfg = self._mysql_cfg()
         if not cfg:
-            self.last_error = "brak sekcji mysql.%s w config" % self.database
+            self.last_error = "brak sekcji mysql.%s w konfiguracji" % self.database
             return None
         try:
             import mysql.connector
@@ -97,11 +100,12 @@ class HistoryDB:
             return self._conn
         except Exception as exc:
             self.last_error = "%s: %s" % (type(exc).__name__, exc)
-            self._log("e3", "brak polaczenia: %s" % self.last_error)
+            self._log("e3", "brak połączenia: %s" % self.last_error)
             self._conn = None
             return None
 
     def _close(self):
+        """Zamyka połączenie z bazą."""
         if self._conn is not None:
             try:
                 self._conn.close()
@@ -109,8 +113,8 @@ class HistoryDB:
                 pass
             self._conn = None
 
-    # ---------------------------------------------------------------- DDL
     def ensure_table(self):
+        """Tworzy tabelę historii, jeśli nie istnieje, i zwraca True, gdy jest dostępna."""
         if self._table_ok:
             return True
         conn = self._connect()
@@ -140,9 +144,9 @@ class HistoryDB:
                 except Exception:
                     pass
 
-    # ---------------------------------------------------------------- zapis
     @staticmethod
     def _fingerprint(client):
+        """Zwraca skrót pól, których zmiana wymusza zapis próbki."""
         return hashlib.sha1(json.dumps([
             client.pppoe_ip, client.pppoe_ip6, client.pppoe_ip6_dp,
             client.band, client.state, client.router,
@@ -150,6 +154,7 @@ class HistoryDB:
         ], default=str, sort_keys=True).encode()).hexdigest()
 
     def record(self, clients, force=False):
+        """Zapisuje próbki zmienionych lub przeterminowanych sesji i zwraca ich liczbę."""
         if not self.enabled or not clients or not self.ensure_table():
             return 0
         now = time.time()
@@ -181,7 +186,7 @@ class HistoryDB:
                 cursor = conn.cursor()
                 cursor.executemany(sql, rows)
                 self._last.update(updates)
-                self._log("2v", "zapisano %d probek" % len(rows))
+                self._log("2v", "zapisano %d próbek" % len(rows))
             except Exception as exc:
                 self.last_error = "%s: %s" % (type(exc).__name__, exc)
                 self._log("e3", "INSERT: %s" % self.last_error)
@@ -197,6 +202,7 @@ class HistoryDB:
         return len(rows)
 
     def _maybe_prune(self, now):
+        """Uruchamia czyszczenie historii nie częściej niż co prune_every sekund."""
         if not self.retention_days:
             return
         if (now - (self._last_prune or 0)) < self.prune_every:
@@ -205,6 +211,7 @@ class HistoryDB:
         self.prune(self.retention_days)
 
     def prune(self, days=None):
+        """Usuwa próbki starsze niż podana liczba dni i zwraca liczbę usuniętych wierszy."""
         days = int(days or self.retention_days or 0)
         if not days or not self.ensure_table():
             return 0
@@ -218,7 +225,7 @@ class HistoryDB:
             cursor.execute("DELETE FROM %s WHERE ts < %%s" % self.table, (since,))
             removed = cursor.rowcount or 0
             if removed:
-                self._log("i", "prune: usunieto %d wierszy (> %d dni)"
+                self._log("i", "prune: usunięto %d wierszy starszych niż %d dni"
                           % (removed, days))
             return removed
         except Exception as exc:
@@ -231,8 +238,8 @@ class HistoryDB:
                 except Exception:
                     pass
 
-    # ---------------------------------------------------------------- odczyt
     def series(self, login, since_ts=None, limit=5000):
+        """Zwraca próbki loginu w kolejności czasowej."""
         if not self.enabled or not self.ensure_table():
             return []
         conn = self._connect()
@@ -267,6 +274,7 @@ class HistoryDB:
         return out
 
     def health(self):
+        """Zwraca stan i ustawienia zapisu historii."""
         return {"enabled": self.enabled, "database": self.database,
                 "table": self.table, "table_ok": self._table_ok,
                 "flush_seconds": self.flush_seconds,
@@ -274,12 +282,12 @@ class HistoryDB:
                 "error": self.last_error}
 
 
-# ---------------------------------------------------------------- singleton
 _INSTANCE = None
 _LOCK = threading.RLock()
 
 
 def attach(config=None, logger=None):
+    """Zwraca wspólną instancję HistoryDB, tworząc ją przy pierwszym wywołaniu z konfiguracją."""
     global _INSTANCE
     with _LOCK:
         if _INSTANCE is None and config:
@@ -290,6 +298,7 @@ def attach(config=None, logger=None):
 
 
 def record(clients, config=None, logger=None, force=False):
+    """Zapisuje próbki przez wspólną instancję HistoryDB; błędy trafiają do logu."""
     store = attach(config, logger)
     if store is None:
         return 0
@@ -302,6 +311,7 @@ def record(clients, config=None, logger=None, force=False):
 
 
 def series(login, since_ts=None, limit=5000, config=None, logger=None):
+    """Odczytuje historię loginu przez wspólną instancję HistoryDB."""
     store = attach(config, logger)
     if store is None:
         return []

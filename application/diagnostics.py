@@ -1,15 +1,14 @@
-"""Diagnostyka MPAGR dla shell / web / API.
+"""Diagnostyka MPAGR dla shella, web i API.
 
 Kontrakt wyników:
   title, kv[{title,items}], tables[{title,columns,rows,align,footer,note}],
   notes[], error, count, show_count, results, summary.
 
-Modul jest celowo odporny na rozne wersje ClientPPPoE:
-  * parent_iface jest wyznaczane z raw['inbound-if'] / raw['access-interface'],
-  * brak metod parent_iface/backfill_from_raw/apply_deltas/normalize NIE jest
-    wymagany,
-  * brak IPv4, IPv6 albo IPv6-PD nie jest traktowany jak blad,
-  * wszystkie bledy bazodanowe sa opisywane w notes zamiast konczyc sie HTTP 500.
+Moduł obsługuje różne wersje ClientPPPoE: parent_iface wynika z
+raw['inbound-if'] lub raw['access-interface'], a metody parent_iface,
+backfill_from_raw, apply_deltas i normalize nie są wymagane. Brak IPv4,
+IPv6 albo IPv6 PD nie jest błędem. Błędy bazy trafiają do notes zamiast
+kończyć się odpowiedzią HTTP 500.
 """
 from __future__ import annotations
 
@@ -22,9 +21,6 @@ from types import SimpleNamespace
 from .client import ClientPPPoE
 
 
-# ---------------------------------------------------------------------------
-# Prezentacja
-# ---------------------------------------------------------------------------
 
 SHOW_FIELDS = {
     "ip": "pppoe_ip",
@@ -71,6 +67,7 @@ LONG_FIELDS = {"output", "raw", "steps"}
 
 
 def _table(title, columns, rows, align=None, footer=None, note=None):
+    """Buduje blok tabeli zgodny z kontraktem wyników."""
     result = []
     for row in rows or []:
         if isinstance(row, dict):
@@ -88,6 +85,7 @@ def _table(title, columns, rows, align=None, footer=None, note=None):
 
 
 def _kv(title, items):
+    """Buduje blok par klucz-wartość."""
     return {
         "title": title,
         "items": [[str(key), "" if value is None else str(value)]
@@ -96,6 +94,7 @@ def _kv(title, items):
 
 
 def _iso(timestamp):
+    """Zamienia czas uniksowy na zapis ISO."""
     try:
         if timestamp is None:
             return None
@@ -105,6 +104,7 @@ def _iso(timestamp):
 
 
 def _ts(value):
+    """Zamienia datę lub liczbę na czas uniksowy."""
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)):
@@ -127,6 +127,7 @@ def _ts(value):
 
 
 def _short(value, limit=90):
+    """Skraca tekst do limitu znaków."""
     text = "" if value is None else str(value)
     if len(text) <= limit:
         return text
@@ -134,6 +135,7 @@ def _short(value, limit=90):
 
 
 def _band_text(value):
+    """Formatuje pasmo down/up w kbps."""
     if value is None or value == "":
         return "-"
     try:
@@ -144,6 +146,7 @@ def _band_text(value):
 
 
 def _band_pair(client):
+    """Zwraca (down, up) sesji."""
     method = getattr(client, "band_pair", None)
     if callable(method):
         try:
@@ -161,6 +164,7 @@ def _band_pair(client):
 
 
 def _human_duration(seconds):
+    """Formatuje czas w sekundach jako [Nd ]HH:MM:SS."""
     if seconds is None:
         return "-"
     try:
@@ -180,6 +184,7 @@ def _human_duration(seconds):
 
 
 def _human_duration_long(seconds):
+    """Formatuje czas jako liczby z jednostkami d, h, min, s."""
     if seconds is None:
         return "-"
     try:
@@ -202,6 +207,7 @@ def _human_duration_long(seconds):
 
 
 def _human_bytes(value):
+    """Formatuje liczbę bajtów z jednostką binarną."""
     try:
         value = float(value or 0)
     except (TypeError, ValueError):
@@ -214,11 +220,10 @@ def _human_bytes(value):
 
 
 def _hms_to_seconds(value):
-    """Parsuje uptime z NE8000 i accel do sekund.
+    """Zamienia uptime z NE8000 i accel na sekundy.
 
-    Obslugiwane:
-      '01:24:02', '546:55:32', '58.12:41:32' (=58 dni),
-      '1d 02:03:04', '3600', wartosci numeryczne.
+    Obsługiwane formaty: '01:24:02', '546:55:32', '58.12:41:32' (58 dni),
+    '1d 02:03:04', '3600' oraz liczby.
     """
     if value is None or isinstance(value, bool):
         return None
@@ -258,6 +263,7 @@ def _hms_to_seconds(value):
 
 
 def _action_login(item):
+    """Zwraca login z rekordu akcji."""
     for key in ("login", "username", "user"):
         value = (item or {}).get(key)
         if value:
@@ -266,6 +272,7 @@ def _action_login(item):
 
 
 def _action_error(item):
+    """Zwraca opis błędu akcji albo pusty napis."""
     item = item or {}
     for key in ("error", "exception", "detail"):
         if item.get(key):
@@ -278,10 +285,10 @@ def _action_error(item):
 
 
 def _parent_interface(client):
-    """Nazwa interfejsu zbiorczego dla statystyk.
+    """Zwraca interfejs nadrzędny sesji do statystyk.
 
-    Nie wymaga atrybutu parent_iface. W accel preferuje inbound-if.
-    Dla NE8000 uzywa access-interface, a na koncu zwyklego iface.
+    Bez atrybutu parent_iface korzysta z inbound-if (accel), potem
+    access-interface (NE8000), a na końcu z iface.
     """
     explicit = getattr(client, "parent_iface", None)
     if explicit:
@@ -308,6 +315,7 @@ def _parent_interface(client):
 
 
 def _json_client(client, include_raw=False):
+    """Zwraca sesję jako słownik."""
     if hasattr(client, "to_dict"):
         try:
             return client.to_dict(include_raw=include_raw)
@@ -324,11 +332,10 @@ def _json_client(client, include_raw=False):
     return result
 
 
-# ---------------------------------------------------------------------------
-# Glowna klasa
-# ---------------------------------------------------------------------------
 class Diagnostics:
+    """Buduje widoki diagnostyczne i rozłącza sesje."""
     def __init__(self, ctx, logger=None):
+        """Odczytuje limity i zakresy z sekcji "pppoe"."""
         self.ctx = ctx
         self.logger = logger
         cfg = ((getattr(ctx, "cfg", {}) or {}).get("pppoe") or {})
@@ -348,8 +355,8 @@ class Diagnostics:
 
         self.last_radacct_error = None
 
-    # ---------------------------------------------------------- podstawy
     def _log(self, kind, message):
+        """Zapisuje komunikat w logu."""
         if self.logger is not None:
             try:
                 self.logger.log(kind, message, "DIAG")
@@ -357,6 +364,7 @@ class Diagnostics:
                 pass
 
     def _sessions(self):
+        """Zwraca sesje z cache."""
         try:
             return self.ctx.cache.all() or {}
         except Exception as exc:
@@ -365,12 +373,14 @@ class Diagnostics:
 
     @staticmethod
     def _to_client(session):
+        """Odtwarza ClientPPPoE z danych cache."""
         try:
             return ClientPPPoE.from_dict(session)
         except Exception:
             return SimpleNamespace()
 
     def _call(self, method, *args, **kwargs):
+        """Wywołuje metodę bazy; przy braku lub błędzie zwraca None."""
         function = getattr(self.ctx.db, method, None)
         if not callable(function):
             return None
@@ -381,6 +391,7 @@ class Diagnostics:
             return None
 
     def routers(self):
+        """Zwraca listę routerów ze stanem."""
         result = []
         try:
             statuses = self.ctx.routers.status()
@@ -402,6 +413,7 @@ class Diagnostics:
         return result
 
     def router_name(self, value):
+        """Zamienia nazwę, host lub host:port na nazwę routera."""
         if not value:
             return None
         needle = str(value).strip().lower()
@@ -416,28 +428,32 @@ class Diagnostics:
         return None
 
     def _cache_age(self):
+        """Zwraca wiek cache."""
         try:
             return self.ctx.cache.age()
         except Exception:
             return "?"
 
     def _jobs_size(self):
+        """Zwraca długość kolejki zadań."""
         try:
             return self.ctx.jobs.size()
         except Exception:
             return "?"
 
     def _ppp_attr(self, name):
+        """Zwraca atrybut obiektu PPP."""
         return getattr(getattr(self.ctx, "ppp", None), name, None)
 
     def _version(self):
+        """Zwraca wersję aplikacji."""
         try:
             return self.ctx.status().get("version")
         except Exception:
             return "?"
 
-    # ---------------------------------------------------------- wyszukiwanie
     def _match(self, field="login", match="", router=None):
+        """Zwraca sesje z cache, których pole zawiera podany tekst."""
         key = str(field or "login").strip().lower()
         if key in ("", "all", "*", "any"):
             attr = None
@@ -475,6 +491,7 @@ class Diagnostics:
         return found
 
     def _match_ident(self, ident):
+        """Zwraca sesje o dokładnie podanym IP albo loginie."""
         ident = str(ident or "").strip().lower()
         if not ident:
             return []
@@ -490,6 +507,7 @@ class Diagnostics:
         ]
 
     def _radacct(self, ident, days=None, limit=None, active_only=False):
+        """Pobiera historię radacct; błąd zapisuje w last_radacct_error."""
         self.last_radacct_error = None
         days = int(days or self.radacct_days)
         limit = int(limit or self.history_limit)
@@ -531,12 +549,12 @@ class Diagnostics:
             active = bool(row.get("active"))
             row["active"] = "ACTIVE" if active else "CLOSED"
             if active:
-                # Nie pokazujemy sztucznego czasu trwania dla otwartej sesji.
+                # Otwarta sesja nie ma jeszcze czasu trwania.
                 row["duration"] = "—"
         return rows
 
-    # ---------------------------------------------------------- statystyki
     def stats(self):
+        """Buduje statystyki sesji z cache."""
         clients = [
             self._to_client(session)
             for session in self._sessions().values()
@@ -698,7 +716,7 @@ class Diagnostics:
                     "%s / %s" % (_human_bytes(rx_total), _human_bytes(tx_total)),
                 ),
                 ("ostatni cykl", self._ppp_attr("last_summary") or "-"),
-                ("blad ostatni", self._ppp_attr("last_error") or "-"),
+                ("ostatni błąd", self._ppp_attr("last_error") or "-"),
                 ("kolejka jobs", self._jobs_size()),
                 (
                     "orphan_policy",
@@ -711,7 +729,7 @@ class Diagnostics:
             "tables": [
                 _table(
                     "Routery",
-                    ["router", "adres", "stan", "sesje", "last_ok", "blad"],
+                    ["router", "adres", "stan", "sesje", "last_ok", "błąd"],
                     router_rows,
                     align={"sesje": "r"},
                     footer=["SUM", "", "", total, "", ""],
@@ -757,7 +775,7 @@ class Diagnostics:
                     align={"tx": "r", "rx": "r"},
                 ),
                 _table(
-                    "Predkosci (down/up)",
+                    "Prędkości (down/up)",
                     ["band", "sesje"],
                     [
                         [key, value]
@@ -772,14 +790,14 @@ class Diagnostics:
                     ACTION_COLS,
                     action_rows,
                     align=ACTION_ALIGN,
-                    note="szczegoly: 'action <id>' / GET /diag/action/<id>",
+                    note="szczegóły: 'action <id>' / GET /diag/action/<id>",
                 ),
             ],
         }
 
-    # ---------------------------------------------------------- lista sesji
     @staticmethod
     def _sort_value(session, field):
+        """Zwraca klucz sortowania sesji."""
         if field == "uptime":
             return _hms_to_seconds(session.get("uptime")) or 0
         if field in ("ip", "pppoe_ip"):
@@ -802,6 +820,7 @@ class Diagnostics:
 
     def show(self, field="login", match="", router=None, limit=200,
              sort="uptime", direction="desc"):
+        """Buduje listę sesji spełniających kryterium."""
         router_resolved = self.router_name(router)
         sessions = self._match(field, match, router_resolved or router)
 
@@ -863,7 +882,7 @@ class Diagnostics:
         }
         if router and not router_resolved:
             result["notes"] = [
-                "nieznany router '%s' - szukam we wszystkich (%s)"
+                "nieznany router '%s', przeszukano wszystkie (%s)"
                 % (
                     router,
                     ", ".join(item["name"] for item in self.routers()) or "brak",
@@ -871,8 +890,8 @@ class Diagnostics:
             ]
         return result
 
-    # ---------------------------------------------------------- client show
     def client(self, ident, days=None, include_raw=False, history=None):
+        """Buduje pełną diagnostykę abonenta."""
         days = int(days or 60)
         limit = int(history or self.history_limit)
         result = {
@@ -909,9 +928,9 @@ class Diagnostics:
                     ("router / NAS", current.get("nas") or "-"),
                     ("session_id", current.get("session_id") or "-"),
                     ("acctuniqueid", current.get("unique_id") or "-"),
-                    ("poczatek sesji", current.get("start") or "-"),
+                    ("początek sesji", current.get("start") or "-"),
                     ("koniec sesji", current.get("stop") or "nadal aktywna"),
-                    ("powod zakonczenia", current.get("cause") or "-"),
+                    ("powód zakończenia", current.get("cause") or "-"),
                     ("czas trwania", current.get("duration") or "—"),
                     ("RX / TX", "%s / %s" % (
                         current.get("rx") or "-",
@@ -920,7 +939,7 @@ class Diagnostics:
                 ]))
             else:
                 result["notes"].append(
-                    "brak aktywnej sesji w cache dla %s; brak wpisow w radacct "
+                    "brak aktywnej sesji w cache dla %s; brak wpisów w radacct "
                     "za ostatnie %s dni" % (ident, days)
                 )
 
@@ -984,7 +1003,7 @@ class Diagnostics:
                 ("stan", getattr(client, "state", None)),
                 ("started", getattr(client, "started", None)),
                 ("uptime", _human_duration(uptime) if uptime is not None else "-"),
-                ("polaczony od", connected_at or "-"),
+                ("połączony od", connected_at or "-"),
             ]))
 
             nat_active = None
@@ -1034,7 +1053,7 @@ class Diagnostics:
                 except Exception:
                     pass
 
-            result["kv"].append(_kv("Predkosci i ruch", [
+            result["kv"].append(_kv("Prędkości i ruch", [
                 ("band (router)", _band_text(getattr(client, "band", None))),
                 ("band (baza)", _band_text((getattr(client, "db", {}) or {}).get("band"))),
                 ("download/upload (real)", rate_text),
@@ -1066,7 +1085,7 @@ class Diagnostics:
                         else client.time_limit,
                     ),
                     (
-                        "pozostalo",
+                        "pozostało",
                         client.time_remain_text()
                         if callable(getattr(client, "time_remain_text", None))
                         else client.time_remain,
@@ -1127,15 +1146,15 @@ class Diagnostics:
                 result["tables"].append(
                     _table(
                         "Parametry z routera (%s)" % len(rows),
-                        ["parametr", "wartosc"],
+                        ["parametr", "wartość"],
                         rows,
                     )
                 )
             result["session"] = _json_client(client, include_raw=include_raw)
         return result
 
-    # ---------------------------------------------------------- NAT / historia
     def nat444(self, ip, days=None, limit=200, active_only=False):
+        """Zwraca przypisania NAT444 dla adresu klienta."""
         rows = self._call(
             "nat444_by_ip",
             ip,
@@ -1160,6 +1179,7 @@ class Diagnostics:
         }
 
     def nat444_find(self, public_ip, port, when=None, limit=500):
+        """Wyszukuje, kto korzystał z publicznego IP i portu."""
         data = self._call(
             "nat444_find",
             public_ip,
@@ -1179,6 +1199,7 @@ class Diagnostics:
         return data
 
     def nat444_lookup(self, public_ip, port, when=None, limit=500):
+        """Zwraca wszystkie przypisania publicznego IP i portu."""
         data = self._call(
             "nat444_lookup",
             public_ip,
@@ -1197,12 +1218,13 @@ class Diagnostics:
         return data
 
     def history(self, ident, days=None, limit=None, active_only=False):
+        """Zwraca historię radacct, w razie braku poszerzając okno."""
         days = int(days or 60)
         limit = int(limit or self.history_limit)
         rows = self._radacct(ident, days=days, limit=limit,
                              active_only=active_only)
         notes = [
-            "szukano po login / acctuniqueid / acctsessionid / IPv4 - okno %s dni, limit %s"
+            "szukano po login, acctuniqueid, acctsessionid i IPv4; okno %s dni, limit %s"
             % (days, limit)
         ]
         error = self.last_radacct_error
@@ -1212,9 +1234,9 @@ class Diagnostics:
                                  active_only=active_only)
             error = self.last_radacct_error
             if rows:
-                notes.append("brak w %s dni - poszerzono do %s dni" % (days, span))
+                notes.append("brak w %s dni, okno poszerzono do %s dni" % (days, span))
         if error:
-            notes.append("blad radacct: %s" % error)
+            notes.append("błąd radacct: %s" % error)
         result = {
             "title": "radacct %s" % ident,
             "count": len(rows),
@@ -1235,9 +1257,9 @@ class Diagnostics:
             result["error"] = "radacct: %s" % error
         return result
 
-    # ---------------------------------------------------------- timeline
     @staticmethod
     def _merge_runs(items, gap=180, now=None):
+        """Łączy kolejne sesje z tym samym IP przy przerwie do gap sekund."""
         now = now or time.time()
         runs = []
         for item in sorted(items, key=lambda row: row["start_ts"]):
@@ -1251,6 +1273,7 @@ class Diagnostics:
         return runs
 
     def timeline(self, ident, days=None):
+        """Buduje oś czasu sesji, adresacji i NAT."""
         now = time.time()
         req_days = int(days or self.timeline_days)
         notes = []
@@ -1263,7 +1286,7 @@ class Diagnostics:
             error = self.last_radacct_error
             if hist:
                 notes.append(
-                    "brak sesji w %s dni - okno poszerzone do %s dni"
+                    "brak sesji w %s dni, okno poszerzono do %s dni"
                     % (req_days, span)
                 )
         if error:
@@ -1283,6 +1306,7 @@ class Diagnostics:
             window_from = min(window_from, now - uptime)
 
         def bar(from_ts, to_ts, label, kind, meta=None):
+            """Buduje pojedynczy odcinek osi czasu."""
             return {
                 "from_ts": float(from_ts),
                 "to_ts": float(to_ts or now),
@@ -1352,9 +1376,10 @@ class Diagnostics:
                 self._log("exception", "history: %s" % exc)
         samples.sort(key=lambda sample: sample.get("ts") or 0)
         if not samples and not hist:
-            notes.append("brak probek historii MPAGR - pojawia sie po kilku cyklach poll")
+            notes.append("brak próbek historii MPAGR, pojawią się po kilku cyklach poll")
 
         def runs(field, kind):
+            """Zamienia próbki historii na odcinki o stałej wartości pola."""
             output = []
             current = None
             for sample in samples:
@@ -1419,7 +1444,7 @@ class Diagnostics:
         }
         if summary["ip_changes"]:
             notes.append(
-                "zmian IPv4 w oknie: %s (unikalnych adresow: %s)"
+                "zmian IPv4 w oknie: %s (unikalnych adresów: %s)"
                 % (summary["ip_changes"], summary["unique_ips"])
             )
 
@@ -1445,7 +1470,7 @@ class Diagnostics:
                  "bars": runs("ip6", "v6")},
                 {"id": "ipv6_pd", "label": "IPv6 PD", "css": "v6pd",
                  "bars": runs("ip6dp", "v6pd")},
-                {"id": "band", "label": "Predkosc d/u", "css": "band",
+                {"id": "band", "label": "Prędkość d/u", "css": "band",
                  "bars": runs("band", "band")},
                 {"id": "nat444", "label": "NAT444 public IP", "css": "nat",
                  "bars": nat_bars},
@@ -1454,8 +1479,8 @@ class Diagnostics:
             ],
         }
 
-    # ---------------------------------------------------------- akcje
     def actions(self, limit=50):
+        """Zwraca ostatnie akcje z czytelnym czasem."""
         try:
             items = self.ctx.action_log.last(int(limit)) or []
         except Exception as exc:
@@ -1472,6 +1497,7 @@ class Diagnostics:
         return items
 
     def actions_view(self, limit=None):
+        """Buduje tabelę ostatnich akcji."""
         limit = int(limit or self.action_limit)
         items = self.actions(limit)
         rows = [
@@ -1501,12 +1527,13 @@ class Diagnostics:
                     ACTION_COLS,
                     rows,
                     align=ACTION_ALIGN,
-                    note="szczegoly: 'action <id>' / GET /diag/action/<id>",
+                    note="szczegóły: 'action <id>' / GET /diag/action/<id>",
                 )
             ],
         }
 
     def action(self, action_id):
+        """Zwraca szczegóły akcji."""
         found = next(
             (item for item in self.actions(500)
              if str(item.get("id")) == str(action_id)),
@@ -1528,14 +1555,14 @@ class Diagnostics:
             ("router", found.get("router")),
             ("metoda", found.get("method")),
             ("status", found.get("status")),
-            ("powod", found.get("reason")),
+            ("powód", found.get("reason")),
             ("nas", found.get("nas")),
             ("acct-session-id", found.get("session_id")),
             ("kod RADIUS", found.get("code")),
             ("partial", found.get("partial")),
             ("czas [ms]", found.get("duration_ms")),
             ("cut", found.get("cut")),
-            ("blad", _action_error(found)),
+            ("błąd", _action_error(found)),
         ])
 
         tables = []
@@ -1543,7 +1570,7 @@ class Diagnostics:
         if output:
             tables.append(
                 _table(
-                    "Odpowiedz urzadzenia (%s linii)" % len(output),
+                    "Odpowiedź urządzenia (%s linii)" % len(output),
                     ["linia"],
                     [[line] for line in output],
                 )
@@ -1557,9 +1584,9 @@ class Diagnostics:
             tables.append(
                 _table(
                     "Wszystkie pola akcji (%s)" % len(raw),
-                    ["pole", "wartosc"],
+                    ["pole", "wartość"],
                     raw,
-                    note="pelny zapis z ActionLog (redis)",
+                    note="pełny zapis z ActionLog (Redis)",
                 )
             )
         return {
@@ -1569,9 +1596,9 @@ class Diagnostics:
             "action": found,
         }
 
-    # ---------------------------------------------------------- terminate
     @staticmethod
     def _method(method):
+        """Normalizuje nazwę metody rozłączenia."""
         method = str(method or "auto").lower()
         if method in ("ssh", "router", "cut"):
             return "ssh"
@@ -1583,8 +1610,9 @@ class Diagnostics:
 
     @staticmethod
     def _result_table(results):
+        """Buduje tabelę wyniku rozłączania."""
         return _table(
-            "Wynik rozlaczenia",
+            "Wynik rozłączania",
             ["login", "ip", "router", "method", "status", "cut", "nas", "error"],
             [
                 [
@@ -1603,6 +1631,7 @@ class Diagnostics:
 
     def terminate(self, field="login", match=None, router=None, method="auto",
                   force=False, dry_run=None, reason="diagnostics", **kwargs):
+        """Rozłącza sesje spełniające kryterium, z limitem liczby i trybem dry_run."""
         from .compare import Action
 
         if not match:
@@ -1621,14 +1650,14 @@ class Diagnostics:
                 "count": 0,
                 "method": method,
                 "results": [],
-                "error": "masowe rozlaczenie calego routera jest wylaczone",
+                "error": "masowe rozłączanie całego routera jest wyłączone",
                 "tables": [self._result_table([])],
             }
 
         if not targets and router_resolved and field != "router":
             targets = self._match(field, match, None)
             notes.append(
-                "filtr routera %s nie dal trafien - szukano globalnie"
+                "filtr routera %s nie dał trafień, przeszukano wszystkie routery"
                 % router_resolved
             )
         if not targets:
@@ -1654,7 +1683,7 @@ class Diagnostics:
                 "results": [],
                 "notes": notes,
                 "tables": [],
-                "error": "%s sesji > limit %s - uzyj force"
+                "error": "liczba sesji %s przekracza limit %s, użyj force"
                          % (len(targets), self.max_targets),
             }
 
@@ -1685,7 +1714,7 @@ class Diagnostics:
                     "router": action.router,
                     "method": method,
                     "status": "skipped",
-                    "reason": "dry_run" if dry else "brak executor",
+                    "reason": "dry_run" if dry else "brak executora",
                 }
                 for action in actions
             ]

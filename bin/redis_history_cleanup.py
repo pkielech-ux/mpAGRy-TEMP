@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Usuwa starą historię mpagr:hist:* z Redisa.
 
-Domyślnie DRY-RUN:
-  python3 bin/redis-history-cleanup.py
+Domyślnie tryb próbny (DRY-RUN):
+  python3 bin/redis_history_cleanup.py
 
 Usunięcie wszystkich starych ZSET-ów historii:
-  python3 bin/redis-history-cleanup.py --apply
+  python3 bin/redis_history_cleanup.py --apply
 
 Pozostawienie ostatnich 10 próbek na login:
-  python3 bin/redis-history-cleanup.py --keep 10 --apply
+  python3 bin/redis_history_cleanup.py --keep 10 --apply
 
-Nie usuwa cache sesji, kolejki jobs, akcji ani danych w SQL.
+Nie usuwa cache sesji, kolejki zadań, akcji ani danych w SQL.
 """
 import argparse
 import json
@@ -20,6 +20,7 @@ import redis
 
 
 def main():
+    """Przegląda klucze historii i usuwa je lub przycina."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="data/config.json")
     parser.add_argument("--keep", type=int, default=0,
@@ -69,7 +70,7 @@ def main():
                         r.unlink(key)
                     removed += 1
                 else:
-                    # ZSET jest rosnąco po score; usuwamy najstarsze elementy.
+                    # ZSET jest posortowany rosnąco po score, więc od początku są najstarsze elementy.
                     to_remove = max(0, size - keep)
                     if to_remove:
                         if args.apply:
@@ -84,7 +85,7 @@ def main():
         if cursor == 0:
             break
 
-    # To jest tylko cache fingerprintów starego mechanizmu, nie dane klientów.
+    # histlast to cache fingerprintów starego mechanizmu, bez danych klientów.
     histlast = prefix + ":histlast"
     if args.apply and keep == 0:
         r.unlink(histlast)

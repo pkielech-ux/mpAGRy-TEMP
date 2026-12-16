@@ -1,10 +1,11 @@
-"""Pamięć współdzielona procesu (odpowiednik starego Mem)."""
+"""Stan współdzielony w procesie, utrwalany w Redisie."""
 from __future__ import annotations
 
 import time
 
 
 class Mem:
+    """Flagi i wartości wspólne dla wątków aplikacji."""
     config: dict = {}
     multi: dict = {}
     appPath = None
@@ -17,6 +18,7 @@ class Mem:
 
     @classmethod
     def bind(cls, config: dict, state=None):
+        """Podłącza konfigurację i magazyn stanu."""
         cls.config = config or {}
         cls._state = state
         if state is not None:
@@ -28,6 +30,7 @@ class Mem:
 
     @classmethod
     def refresh(cls):
+        """Odświeża wartości z magazynu stanu."""
         if cls._state is not None:
             try:
                 cls.multi.update(cls._state.hall("mem"))
@@ -37,6 +40,7 @@ class Mem:
 
     @classmethod
     def get(cls, key, default=None):
+        """Zwraca wartość klucza."""
         if cls._state is not None:
             value = cls._state.hget("mem", key)
             if value is not None:
@@ -45,6 +49,7 @@ class Mem:
 
     @classmethod
     def set(cls, key, value, ttl=None):
+        """Zapisuje wartość klucza."""
         cls.multi[key] = value
         if cls._state is not None:
             cls._state.hset("mem", key, value, ttl=ttl)
@@ -52,11 +57,12 @@ class Mem:
 
     @classmethod
     def uptime(cls) -> int:
+        """Zwraca czas działania procesu w sekundach."""
         return int(time.time() - cls.start_time)
 
     @classmethod
     def blocked(cls) -> bool:
-        """Odpowiednik starego  try: block=Mem.multi['blocked'] except: block=False"""
+        """Sprawdza, czy wykonywanie zadań jest zablokowane."""
         value = cls.get("blocked", False)
         if isinstance(value, str):
             return value.lower() in ("1", "true", "yes", "on")

@@ -1,18 +1,9 @@
-"""Lean metryki Prometheus (v26) - zredukowana kardynalnosc.
+"""Metryki Prometheus udostępniane pod /metrics.
 
-Poprzednia wersja: 9 metryk x 4 etykiety (login,router,router_kind,ip)
-przy 25 tys. sesji dawala ~28 MB na scrape.
-Ta wersja: 6 metryk x 2 etykiety => ~13 MB, plus GZipMiddleware => ~2 MB.
-
-CO SIE ZMIENILO:
-  * domyslnie BEZ etykiet `ip` i `router_kind` (wlacz przez include_ip/include_kind)
-  * domyslnie BEZ `session_rx_bytes` / `session_tx_bytes` (countery per-sesja
-    i tak resetuja sie, wiec w Prometheusie sa bezuzyteczne dla rate();
-    wlacz przez include_counters)
-  * `session_info` usuniete - `session_started` (0/1) pelni te sama role
-  * download/upload: priorytet realtime z routera (Huawei), fallback na delty
-    `tx_bytes`/`rx_bytes` miedzy scrape-ami (dziala tez dla accel-ppp),
-    ostateczny fallback to band - zeby seria zawsze istniala
+Sesje opisują etykiety `login` i `router`. Etykiety `ip` i `router_kind` oraz
+liczniki bajtów są opcjonalne (include_ip, include_kind, include_counters).
+Prędkości pochodzą z pomiaru routera; gdy go brak, są liczone z przyrostu
+liczników między kolejnymi odczytami metryk.
 
 Konfiguracja:
   "metrics": {
@@ -29,7 +20,7 @@ from __future__ import annotations
 
 import time
 
-# ---------------------------------------------------------------- typy / help
+# Typy i opisy metryk
 TYPES = {
     "up": "gauge", "cache_sessions": "gauge", "cache_age_seconds": "gauge",
     "jobs_queued": "gauge", "blocked": "gauge", "router_up": "gauge",
@@ -40,29 +31,31 @@ TYPES = {
 }
 
 HELP = {
-    "up": "MPAGR alive",
-    "cache_sessions": "Sesje PPPoE w cache",
-    "cache_age_seconds": "Wiek cache [s]",
+    "up": "Proces MPAGR działa",
+    "cache_sessions": "Sesje PPPoE w pamięci podręcznej",
+    "cache_age_seconds": "Wiek danych w pamięci podręcznej [s]",
     "jobs_queued": "Zadania w kolejce",
-    "blocked": "System zablokowany 0/1",
-    "router_up": "Router osiagalny 0/1",
-    "session_download_kbps": "Download realtime [kbps]",
-    "session_upload_kbps": "Upload realtime [kbps]",
-    "session_band_down_kbps": "Limit download z band [kbps] (threshold)",
-    "session_band_up_kbps": "Limit upload z band [kbps] (threshold)",
-    "session_uptime_seconds": "Czas sesji [s]",
-    "session_started": "Sesja istnieje + umowa 1/0",
-    "session_rx_bytes": "Licznik RX [B] (opcjonalne)",
-    "session_tx_bytes": "Licznik TX [B] (opcjonalne)",
+    "blocked": "Blokada systemu (0/1)",
+    "router_up": "Dostępność routera (0/1)",
+    "session_download_kbps": "Bieżąca prędkość pobierania [kbps]",
+    "session_upload_kbps": "Bieżąca prędkość wysyłania [kbps]",
+    "session_band_down_kbps": "Limit pobierania z pola band [kbps]",
+    "session_band_up_kbps": "Limit wysyłania z pola band [kbps]",
+    "session_uptime_seconds": "Czas trwania sesji [s]",
+    "session_started": "Usługa aktywna (0/1)",
+    "session_rx_bytes": "Licznik RX [B]",
+    "session_tx_bytes": "Licznik TX [B]",
 }
 
-# ---------------------------------------------------------------- etykiety
+# Etykiety
 def _esc(v):
+    """Zabezpiecza wartość etykiety zgodnie z formatem Prometheus."""
     s = "" if v is None else str(v)
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").strip()
 
 
 def _labels(pairs):
+    """Buduje blok etykiet, pomijając puste wartości."""
     kept = [(k, v) for k, v in (pairs or []) if v not in (None, "")]
     if not kept:
         return ""
@@ -70,6 +63,7 @@ def _labels(pairs):
 
 
 def _num(v):
+    """Zamienia wartość na liczbę albo zwraca None."""
     try:
         n = float(v)
     except (TypeError, ValueError):
@@ -78,6 +72,7 @@ def _num(v):
 
 
 def _fmt(v):
+    """Formatuje wartość liczbową do zapisu w metryce."""
     n = _num(v)
     if n is None:
         return None
@@ -85,6 +80,7 @@ def _fmt(v):
 
 
 def _band(client):
+    """Zwraca limity (download, upload) z pola band."""
     raw = client.get("band")
     if not raw:
         return None, None
@@ -95,13 +91,12 @@ def _band(client):
         return None, None
 
 
-# ---------------------------------------------------------------- delty (accel)
-# module-level; trzyma ostatnia probke per sesja zeby policzyc rate
+# Ostatnia próbka liczników każdej sesji, potrzebna do liczenia prędkości.
 _LAST = {}
 
 
 def _delta_rate(key, rx, tx):
-    """(download_kbps, upload_kbps) z delty licznikow; None gdy brak bazy."""
+    """Liczy (download_kbps, upload_kbps) z przyrostu liczników; None, gdy brak poprzedniej próbki."""
     now = time.monotonic()
     prev = _LAST.get(key)
     _LAST[key] = (now, rx, tx)
@@ -118,14 +113,15 @@ def _delta_rate(key, rx, tx):
     if dt < 2 or dt > 3600:
         return None, None
 
-    # rx = od klienta = upload; tx = do klienta = download
+    # rx to ruch od klienta (upload), tx to ruch do klienta (download).
     up = (rx - prev_rx) * 8 / dt / 1000 if rx >= prev_rx else 0.0
     dl = (tx - prev_tx) * 8 / dt / 1000 if tx >= prev_tx else 0.0
     return max(0.0, dl), max(0.0, up)
 
 
-# ---------------------------------------------------------------- collect
+# Zbieranie metryk
 def collect(ctx, config=None):
+    """Zbiera próbki metryk jako listę par (nazwa, próbki)."""
     config = config or getattr(ctx, "cfg", {}) or {}
     mcfg = config.get("metrics") or {}
     prefix = str(mcfg.get("prefix") or "mpagr")
@@ -137,6 +133,7 @@ def collect(ctx, config=None):
     out = []
 
     def add(name, samples):
+        """Dodaje metrykę, jeśli ma próbki."""
         if samples:
             out.append((name, samples))
 
@@ -200,7 +197,7 @@ def collect(ctx, config=None):
 
         rates = client.get("rates") or {}
         if rates:
-            # v27: NE8000 inbound=upload (od klienta), outbound=download (do klienta)
+            # NE8000: inbound to upload, outbound to download.
             dl = sum(_num(rates.get("%s_outbound" % f)) or 0
                      for f in ("ipv4", "ipv6"))
             ul = sum(_num(rates.get("%s_inbound" % f)) or 0
@@ -211,7 +208,7 @@ def collect(ctx, config=None):
                 _num(client.get("rx_bytes")) or 0,
                 _num(client.get("tx_bytes")) or 0)
             if dl is None:
-                dl, ul = 0.0, 0.0          # pierwszy scrape po restarcie
+                dl, ul = 0.0, 0.0  # brak poprzedniej próbki
 
         dl_b.append((pairs, dl))
         ul_b.append((pairs, ul))
@@ -242,6 +239,7 @@ def collect(ctx, config=None):
 
 
 def render_metrics(ctx, config=None) -> str:
+    """Zwraca metryki w tekstowym formacie Prometheus."""
     config = config or getattr(ctx, "cfg", {}) or {}
     prefix = str((config.get("metrics") or {}).get("prefix") or "mpagr")
     lines = []
@@ -260,8 +258,10 @@ def render_metrics(ctx, config=None) -> str:
 
 
 def metrics_enabled(config=None):
+    """Informuje, czy endpoint metryk jest włączony."""
     return bool(((config or {}).get("metrics") or {}).get("enabled", True))
 
 
 def metrics_open(config=None):
+    """Informuje, czy metryki są dostępne bez uwierzytelnienia."""
     return bool(((config or {}).get("metrics") or {}).get("open", True))

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""MPAGR - MULTIPLAY AGR manager.
+"""MPAGR (MULTIPLAY AGR manager).
 
-Uzycie:
-  ./main.py run                 # proces glowny: watch + jobs + API + SSH + petla
+Użycie:
+  ./main.py run                 # proces główny: watch, zadania, API, SSH i pętla
   ./main.py run --no-ssh        # bez SSH
   ./main.py api                 # tylko API
   ./main.py web                 # tylko konsola web (api.ui_port)
   ./main.py ssh                 # tylko serwer SSH (blokuje terminal)
   ./main.py shell [--plain]     # konsola lokalna
-  ./main.py worker              # tylko worker kolejki zadan
-  ./main.py poll                # jednorazowy cykl porownania
+  ./main.py worker              # tylko worker kolejki zadań
+  ./main.py poll                # jednorazowy cykl porównania
   ./main.py status              # podsumowanie stanu
   ./main.py coa LOGIN [DOWN UP] # CoA
   ./main.py dis LOGIN           # Disconnect-Request
@@ -26,6 +26,7 @@ from application.mem import Mem
 
 
 def usage():
+    """Wypisuje wersję i pomoc."""
     print("MPAGR v%s" % VERSION)
     print("Copyright GRUPA MULTIPLAY")
     print()
@@ -33,7 +34,7 @@ def usage():
 
 
 def _auth(app):
-    """AuthManager z MPAGR (albo doraznie utworzony)."""
+    """Zwraca AuthManager aplikacji, tworząc go w razie braku."""
     auth = getattr(app, "auth", None)
     if auth is None:
         from application.auth import AuthManager
@@ -43,6 +44,7 @@ def _auth(app):
 
 
 def _local_principal(app):
+    """Zwraca tożsamość użytkownika konsoli lokalnej albo None."""
     auth = _auth(app)
     factory = getattr(auth, "local_principal", None)
     if callable(factory):
@@ -54,25 +56,26 @@ def _local_principal(app):
 
 
 def _ssh_config(app):
+    """Zwraca sekcję "ssh" konfiguracji."""
     return (app.cfg.get("ssh") or {})
 
 
 def start_ssh(app, force=False):
-    """Uruchamia serwer SSH jako watek. Nigdy nie przerywa procesu glownego."""
+    """Uruchamia serwer SSH w wątku; błąd nie przerywa procesu głównego."""
     cfg = _ssh_config(app)
     if not force and not cfg.get("enabled", False):
-        app.logger.display("2v", "SSH wylaczony (ssh.enabled=false)", "SSH")
+        app.logger.display("2v", "SSH wyłączony (ssh.enabled=false)", "SSH")
         return None
     if getattr(app, "ssh_server", None) is not None:
         return app.ssh_server
     try:
         from application.sshserver import SSHConsoleServer
     except Exception as exc:
-        app.logger.display("e1", "SSH: brak modulu sshserver (%s)" % exc, "SSH")
+        app.logger.display("e1", "SSH: brak modułu sshserver (%s)" % exc, "SSH")
         return None
     server = SSHConsoleServer(app, _auth(app), app.cfg, app.logger)
     if not server.start():
-        app.logger.display("e1", "SSH nie wystartowal: %s" % (server.last_error or "-"),
+        app.logger.display("e1", "nie udało się uruchomić serwera SSH: %s" % (server.last_error or "-"),
                            "SSH")
         return None
     app.ssh_server = server
@@ -80,6 +83,7 @@ def start_ssh(app, force=False):
 
 
 def stop_ssh(app):
+    """Zatrzymuje serwer SSH, jeśli działa."""
     server = getattr(app, "ssh_server", None)
     if server is None:
         return False
@@ -93,6 +97,7 @@ def stop_ssh(app):
 
 
 def _report(app):
+    """Zwraca stan aplikacji razem ze stanem serwera SSH."""
     status = app.status()
     ssh = getattr(app, "ssh_server", None)
     if ssh is not None:
@@ -101,11 +106,12 @@ def _report(app):
 
 
 def cmd_run(args):
+    """Obsługuje polecenie run."""
     app = MPAGR(args.config)
     if not getattr(args, "no_ssh", False):
         server = start_ssh(app)
         if server is not None:
-            app.logger.display("p1", "SSH dostepny na porcie %s" % server.port, "SSH")
+            app.logger.display("p1", "SSH dostępny na porcie %s" % server.port, "SSH")
     try:
         return app.run(with_api=False if args.no_api else None)
     finally:
@@ -113,6 +119,7 @@ def cmd_run(args):
 
 
 def cmd_api(args):
+    """Obsługuje polecenie api."""
     app = MPAGR(args.config)
     if not app.acquire_lock():
         return 1
@@ -129,6 +136,7 @@ def cmd_api(args):
 
 
 def cmd_web(args):
+    """Obsługuje polecenie web."""
     app = MPAGR(args.config)
     if not app.acquire_lock():
         return 1
@@ -151,7 +159,7 @@ def cmd_web(args):
 
 
 def cmd_ssh(args):
-    """Tylko serwer SSH - blokuje terminal (debug / osobny systemd unit)."""
+    """Uruchamia sam serwer SSH i blokuje terminal (diagnostyka lub osobna usługa systemd)."""
     from application.sshserver import SSHConsoleServer
 
     app = MPAGR(args.config)
@@ -168,6 +176,7 @@ def cmd_ssh(args):
 
 
 def cmd_shell(args):
+    """Uruchamia konsolę lokalną."""
     from application.shell import Shell
 
     app = MPAGR(args.config)
@@ -177,6 +186,7 @@ def cmd_shell(args):
 
 
 def cmd_worker(args):
+    """Uruchamia sam worker kolejki zadań."""
     app = MPAGR(args.config)
     try:
         app.jobs.worker()
@@ -186,6 +196,7 @@ def cmd_worker(args):
 
 
 def cmd_poll(args):
+    """Wykonuje jeden cykl odczytu i porównania."""
     app = MPAGR(args.config)
     result = app.ppp.poll_once()
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
@@ -193,12 +204,14 @@ def cmd_poll(args):
 
 
 def cmd_status(args):
+    """Wypisuje stan aplikacji w JSON."""
     app = MPAGR(args.config)
     print(json.dumps(_report(app), indent=2, ensure_ascii=False, default=str))
     return 0
 
 
 def cmd_coa(args):
+    """Wysyła CoA dla loginu."""
     app = MPAGR(args.config)
     payload = {"login": args.login, "wait": True}
     if args.down is not None and args.up is not None:
@@ -211,6 +224,7 @@ def cmd_coa(args):
 
 
 def cmd_dis(args):
+    """Rozłącza sesję loginu."""
     app = MPAGR(args.config)
     job = app.jobs.submit("disconnect", {"login": args.login, "wait": True,
                                          "reason": "cli"}, wait=True)
@@ -219,16 +233,18 @@ def cmd_dis(args):
 
 
 def cmd_version(args):
+    """Wypisuje wersję."""
     print("MPAGR v%s" % VERSION)
     return 0
 
 
 def main(argv=None):
+    """Parsuje argumenty i uruchamia wybrane polecenie."""
     parser = argparse.ArgumentParser(add_help=True)
-    parser.add_argument("--config", default=None, help="sciezka do config.json")
+    parser.add_argument("--config", default=None, help="ścieżka do config.json")
     sub = parser.add_subparsers(dest="command")
 
-    run = sub.add_parser("run", help="proces glowny (API + SSH + watch)")
+    run = sub.add_parser("run", help="proces główny (API, SSH, watch)")
     run.add_argument("--no-api", action="store_true", help="bez API/web")
     run.add_argument("--no-ssh", action="store_true", help="bez serwera SSH")
     run.set_defaults(func=cmd_run)
@@ -236,9 +252,9 @@ def main(argv=None):
     sub.add_parser("api", help="API").set_defaults(func=cmd_api)
     sub.add_parser("web", help="konsola web (ui_port)").set_defaults(func=cmd_web)
     sub.add_parser("ssh", help="tylko serwer SSH").set_defaults(func=cmd_ssh)
-    sub.add_parser("worker", help="worker kolejki").set_defaults(func=cmd_worker)
-    sub.add_parser("poll", help="jeden cykl").set_defaults(func=cmd_poll)
-    sub.add_parser("status", help="stan").set_defaults(func=cmd_status)
+    sub.add_parser("worker", help="worker kolejki zadań").set_defaults(func=cmd_worker)
+    sub.add_parser("poll", help="jeden cykl porównania").set_defaults(func=cmd_poll)
+    sub.add_parser("status", help="stan aplikacji").set_defaults(func=cmd_status)
     sub.add_parser("version", help="wersja").set_defaults(func=cmd_version)
 
     shell = sub.add_parser("shell", help="konsola lokalna")

@@ -1,9 +1,10 @@
-"""Wykonywanie akcji: CoA / Disconnect / terminate.
+"""Wykonywanie akcji na sesjach: CoA, Disconnect i terminate.
 
-  * accel (kind=accel)  : TELNET terminate (jedno logowanie na router); monitor = raport.
-  * huawei (kind=huawei): RADIUS CoA/DM (Acct-Session-Id z cache -> radacct) lub SSH cut.
-  * sesja oznaczona jako "dead" (NAK 503/201) jest pomijana do wygasniecia TTL.
-  * monitor / dry_run: ZADNA akcja nie leci, nic nie trafia do ActionLog.
+  * accel (kind=accel): terminate przez Telnet, jedno logowanie na router,
+  * huawei (kind=huawei): RADIUS CoA/DM (Acct-Session-Id z cache, a gdy go brak
+    z radacct) lub cut przez SSH,
+  * sesja oznaczona jako nieistniejąca (NAK 503/201) jest pomijana do upływu TTL,
+  * tryb monitor i dry_run: akcje nie są wykonywane.
 """
 from __future__ import annotations
 
@@ -15,15 +16,17 @@ from .logger import Logger
 
 MONITOR = "monitor"
 DEAD_TTL = 900
-DONE_TTL = 3600                 # bezpiecznik, gdy router przestanie odpowiadac
+DONE_TTL = 3600                 # limit życia wpisu, gdy router przestanie odpowiadać
 DEAD_CODES = (42, 45)          # Disconnect-NAK / CoA-NAK
 DEAD_MARKERS = ("session context not found", "residual session context removed",
                 "(503)", "(201)", "brak kontekstu")
 
 
 class ActionExecutor:
+    """Wykonuje akcje z porównania i pilnuje powtórzeń, limitów i cooldown."""
     def __init__(self, config, logger=None, radius=None, state=None,
                  action_log=None, routers=None, cache=None):
+        """Przyjmuje zależności i wczytuje ustawienia akcji z konfiguracji."""
         self.config = config or {}
         self.logger = logger or Logger()
         self.radius = radius
@@ -41,9 +44,8 @@ class ActionExecutor:
         self.counters = {}
         self._dead = {}
 
-    # ------------------------------------------------------------------ licznik
     def reset_counters(self):
-        """Wywoływane raz na cykl przez PPPoE Watch."""
+        """Zeruje liczniki cyklu i usuwa przeterminowane wpisy o nieistniejących sesjach."""
         self.counters = {}
         now = time.time()
         for key in [k for k, ts in self._dead.items()
@@ -51,16 +53,18 @@ class ActionExecutor:
             self._dead.pop(key, None)
 
     def bump(self, name, amount=1):
+        """Zwiększa licznik o podanej nazwie."""
         self.counters[name] = self.counters.get(name, 0) + amount
 
-    # ------------------------------------------------------------------ sesja
     def _router(self, name):
+        """Zwraca obiekt routera o podanej nazwie albo None."""
         if self.routers is None or not name:
             return None
         getter = getattr(self.routers, "get", None)
         return getter(name) if callable(getter) else None
 
     def _session(self, action):
+        """Zwraca sesję z cache po IP, a w razie braku po loginie."""
         if self.cache is None:
             return {}
         try:
@@ -78,6 +82,7 @@ class ActionExecutor:
 
     @staticmethod
     def _session_id(session, action=None):
+        """Zwraca identyfikator sesji z cache lub z akcji."""
         if isinstance(session, dict):
             for key in ("session_id", "acct_session_id", "acctsessionid"):
                 value = session.get(key)
@@ -90,11 +95,12 @@ class ActionExecutor:
             return str(action.session_id).strip()
         return None
 
-    # ------------------------------------------------------------------ dead / cooldown
     def _dead_key(self, username, session_id=None):
+        """Buduje klucz wpisu o nieistniejącej sesji."""
         return "dead:%s:%s" % (str(username or "").lower(), str(session_id or "-"))
 
     def _is_dead(self, username, session_id=None):
+        """Sprawdza, czy sesja jest oznaczona jako nieistniejąca."""
         key = self._dead_key(username, session_id)
         ts = self._dead.get(key)
         if ts is None and self.state is not None:
@@ -108,6 +114,7 @@ class ActionExecutor:
         return ts is not None
 
     def _mark_dead(self, username, session_id=None, code=None):
+        """Oznacza sesję jako nieistniejącą na czas dead_ttl."""
         key = self._dead_key(username, session_id)
         self._dead[key] = time.time()
         self.bump("dead")
@@ -116,13 +123,15 @@ class ActionExecutor:
                 self.state.set(key, int(code or 1), ttl=self.dead_ttl)
             except Exception:
                 pass
-        self.logger.display("e3", "%s: oznaczam sesje jako nieistniejaca (%s)"
+        self.logger.display("e3", "%s: sesja oznaczona jako nieistniejąca (%s)"
                             % (username, code or "-"), "ACTION")
 
     def _cooldown_key(self, action):
+        """Buduje klucz cooldown dla rodzaju akcji i IP."""
         return "cooldown:%s:%s" % (action.kind, action.ip)
 
     def _cooled(self, action):
+        """Sprawdza, czy akcja jest w okresie cooldown."""
         if self.state is None or not self.cooldown:
             return False
         try:
@@ -131,6 +140,7 @@ class ActionExecutor:
             return False
 
     def _mark_cooldown(self, action):
+        """Rozpoczyna okres cooldown dla akcji."""
         if self.state is None or not self.cooldown:
             return
         try:
@@ -139,9 +149,8 @@ class ActionExecutor:
         except Exception:
             pass
 
-    # ------------------------------------------------------------------ wykonane
     def _done(self, ip, username, router):
-        """Wpis o wykonanej akcji, ktorej dane z routera jeszcze nie widzialy."""
+        """Zwraca wpis o wykonanej akcji, której dane z routera jeszcze nie uwzględniają."""
         if self.state is None or router is None:
             return None
         try:
@@ -155,6 +164,7 @@ class ActionExecutor:
         return rec
 
     def _waiting(self, action, router):
+        """Sprawdza, czy taka sama akcja czeka na potwierdzenie w nowym odczycie."""
         rec = self._done(action.ip, action.username, router)
         if not rec:
             return False
@@ -163,6 +173,7 @@ class ActionExecutor:
             and rec.get("down") == action.down and rec.get("up") == action.up)
 
     def _mark_done(self, action, gone):
+        """Zapisuje wykonanie akcji; dla rozłączonej sesji usuwa ją też z cache."""
         if self.state is None:
             return
         try:
@@ -176,7 +187,7 @@ class ActionExecutor:
             self.logger.display("e3", "mark_done: %s" % exc, "ACTION")
 
     def drop_disconnected(self, clients):
-        """Usuwa z odczytu sesje rozlaczone po czasie pobrania danych."""
+        """Usuwa z odczytu sesje rozłączone po czasie pobrania danych."""
         out = {}
         for ip, client in clients.items():
             rec = self._done(ip, client.username, self._router(client.router))
@@ -184,8 +195,8 @@ class ActionExecutor:
                 out[ip] = client
         return out
 
-    # ------------------------------------------------------------------ metody
     def _resolve_method(self, action, router, method):
+        """Zwraca metodę wykonania: telnet, radius lub ssh."""
         if router is not None and getattr(router, "kind", "") == "accel":
             return "telnet"
         requested = str(method or self.default_method or "auto").lower()
@@ -197,16 +208,16 @@ class ActionExecutor:
             return "ssh"
         return "radius"
 
-    # ------------------------------------------------------------------ pojedyncza
     def execute(self, action, force=False, method=None):
+        """Wykonuje pojedynczą akcję i zwraca jej wynik."""
         started = time.time()
         result = self.execute_all([action], force=force, method=method)
         record = result[0] if result else action.to_dict()
         record.setdefault("duration_ms", int((time.time() - started) * 1000))
         return record
 
-    # ------------------------------------------------------------------ wsad
     def execute_all(self, actions, force=False, method=None):
+        """Wykonuje akcje pogrupowane po routerach; wyniki są w kolejności wejściowej."""
         actions = list(actions or [])
         if not actions:
             return []
@@ -255,7 +266,7 @@ class ActionExecutor:
                 allowed = max(0, self.max_per_loop - len(remaining))
                 for index, action in items[allowed:]:
                     results[index] = {**action.to_dict(), "status": "skipped",
-                                      "reason": "max_per_loop limit",
+                                      "reason": "przekroczony limit max_per_loop",
                                       "method": self._resolve_method(
                                           action, group["router"], method),
                                       "router": group["router_name"],
@@ -263,7 +274,7 @@ class ActionExecutor:
                     self.bump("trimmed")
                 items = items[:allowed]
                 if items:
-                    self.logger.display("e1", "obcinam akcje do limitu max_per_loop=%s"
+                    self.logger.display("e1", "liczbę akcji ograniczono do limitu max_per_loop=%s"
                                         % self.max_per_loop, "ACTION")
             remaining.extend((index, action, group["router"], group["router_name"])
                              for index, action in items)
@@ -315,8 +326,8 @@ class ActionExecutor:
                                   "duration_ms": 0}
         return results
 
-    # ------------------------------------------------------------------ grupa
     def _run_group(self, router, actions, force=False, method=None):
+        """Wykonuje akcje dla jednego routera i zwraca ich rekordy."""
         if not actions:
             return []
 
@@ -347,18 +358,17 @@ class ActionExecutor:
 
                 if monitor:
                     self.bump("reported")
-                    self.logger.display("2v", "MONITOR %s %s@%s -> %s"
+                    self.logger.display("2v", "MONITOR %s %s@%s: %s"
                                         % (router_name or "-", action.username,
                                            action.ip, record["would"]), "ACTION")
                 else:
-                    self.logger.display("e1", "DRY-RUN %s %s@%s -> %s"
+                    self.logger.display("e1", "DRY-RUN %s %s@%s: %s"
                                         % (action.kind, action.username, action.ip,
                                            record["would"]), "ACTION")
                     self._store(record)
                 records.append(record)
             return records
 
-        # ---------------- accel: jedno logowanie telnet
         if router_kind == "accel":
             eligible, sessions = [], []
             for action in actions:
@@ -368,7 +378,7 @@ class ActionExecutor:
                     record = action.to_dict()
                     record.update({"router": router_name, "method": "telnet",
                                    "status": "skipped",
-                                   "reason": "sesja oznaczona jako nieistniejaca",
+                                   "reason": "sesja oznaczona jako nieistniejąca",
                                    "duration_ms": 0})
                     self.bump("dead_skip")
                     records.append(record)
@@ -377,7 +387,7 @@ class ActionExecutor:
                     record = action.to_dict()
                     record.update({"router": router_name, "method": "telnet",
                                    "status": "skipped", "pending": True,
-                                   "reason": "wykonane - czeka na nowy odczyt",
+                                   "reason": "wykonane, oczekuje na nowy odczyt",
                                    "duration_ms": 0})
                     self.bump("pending")
                     records.append(record)
@@ -430,7 +440,6 @@ class ActionExecutor:
                 records.append(record)
             return records
 
-        # ---------------- huawei: radius / ssh
         for action in actions:
             started = time.time()
             record = action.to_dict()
@@ -440,7 +449,7 @@ class ActionExecutor:
 
             if not force and self._waiting(action, router):
                 record.update({"status": "skipped", "pending": True,
-                               "reason": "wykonane - czeka na nowy odczyt",
+                               "reason": "wykonane, oczekuje na nowy odczyt",
                                "duration_ms": 0})
                 self.bump("pending")
                 records.append(record)
@@ -448,10 +457,10 @@ class ActionExecutor:
 
             if self._is_dead(action.username, session_id):
                 record.update({"status": "skipped",
-                               "reason": "dead session: wczesniejszy NAK (503/201)",
+                               "reason": "sesja nieistniejąca: wcześniejsza odpowiedź NAK (503/201)",
                                "duration_ms": 0})
                 self.bump("dead_skip")
-                self.logger.display("1v", "%s %s@%s: pomijam (sesja nieistniejaca)"
+                self.logger.display("1v", "%s %s@%s: pominięto, sesja nie istnieje"
                                     % (action.kind, action.username, action.ip), "ACTION")
                 records.append(record)
                 continue
@@ -484,7 +493,7 @@ class ActionExecutor:
                                                      router=router_name or action.router,
                                                      ip=action.ip, session_id=session_id)
                     if not isinstance(out, dict):
-                        raise RuntimeError("RadiusControl zwrocil nieprawidlowy wynik")
+                        raise RuntimeError("RadiusControl zwrócił nieprawidłowy wynik")
                     record.update(out)
                     code = out.get("code")
                     text = str(out.get("error") or "").lower()
@@ -494,7 +503,7 @@ class ActionExecutor:
                         self._mark_dead(action.username, session_id, code)
                         self._mark_done(action, gone=True)
                         record["status"] = "skipped"
-                        record["reason"] = ("dead session: NAK %s"
+                        record["reason"] = ("sesja nieistniejąca: NAK %s"
                                             % (code or "503/201"))
             except Exception as exc:
                 record.update({"status": "error",
@@ -528,8 +537,8 @@ class ActionExecutor:
             records.append(record)
         return records
 
-    # ------------------------------------------------------------------ log
     def _store(self, record):
+        """Dopisuje rekord do ActionLog."""
         record["method"] = record.get("method") or self.default_method
         record["login"] = record.get("login") or record.get("username") or ""
         if self.action_log is not None:

@@ -1,14 +1,13 @@
-"""CoA / Disconnect-Request dla Huawei NE8000.
+"""CoA i Disconnect-Request dla Huawei NE8000.
 
 Kolejność ustalania Acct-Session-Id:
-  1. session_id przekazane z cache routera (display access-user ... verbose)
-  2. najnowsza aktywna sesja z tabeli radacct (acctstoptime IS NULL)
+  1. session_id z cache routera (display access-user ... verbose),
+  2. najnowsza aktywna sesja z tabeli radacct (acctstoptime IS NULL).
 
 Kolejność ustalania adresu NAS dla CoA/DM:
-  1. jawny parametr w config.json:
-       router.<ROUTER>.radius_nas (lub aliasy: nas_ip, nas, coa_nas)
-       albo radius.radius_nas / radius.nas_ip / radius.nas_map.<ROUTER>
-  2. jeśli parametr w config.json jest pusty -> nasipaddress z radacct
+  1. parametr w config.json: router.<ROUTER>.radius_nas (lub aliasy nas_ip, nas,
+     coa_nas) albo radius.radius_nas, radius.nas_ip, radius.nas_map.<ROUTER>,
+  2. gdy parametr jest pusty, nasipaddress z radacct.
 
 CLI diagnostyczne:
   python3 -m application.radius --session LOGIN --router AGR34
@@ -31,7 +30,9 @@ AVPAIR = "Huawei-AVpair"
 
 
 class RadiusControl:
+    """Wysyła pakiety CoA i Disconnect-Request do NAS."""
     def __init__(self, config: dict, logger=None, db=None, state=None, nas_resolver=None):
+        """Wczytuje ustawienia z sekcji radius konfiguracji."""
         self.config = config or {}
         self.logger = logger or Logger()
         self.db = db
@@ -45,7 +46,7 @@ class RadiusControl:
         self.retries = int(cfg.get("retries", 1) if cfg.get("retries") is not None else 1)
         self.session_ttl = int(cfg.get("session_cache_ttl", 120))
         self.active_days = int(cfg.get("active_session_days", 30))
-        # Huawei NE8000 wymaga Acct-Session-Id; pakiet bez ID jest ignorowany przez NAS
+        # Huawei NE8000 wymaga Acct-Session-Id; pakiet bez niego jest ignorowany przez NAS.
         self.allow_without_session_id = False
         self.nas_fallback = bool(cfg.get("nas_fallback", True))
         attrs = cfg.get("coa_attributes", {}) or {}
@@ -54,8 +55,8 @@ class RadiusControl:
         self.attr_unit = attrs.get("unit", "Huawei-AVpair")
         self._dict = None
 
-    # ------------------------------------------------------------------ pyrad
     def dictionary(self):
+        """Zwraca słownik pyrad, ładowany przy pierwszym użyciu."""
         if self._dict is None:
             import pyrad.dictionary as pydict
             if not self.dictionary_path.exists():
@@ -66,6 +67,7 @@ class RadiusControl:
         return self._dict
 
     def client(self, nas_ip, port=None):
+        """Tworzy klienta pyrad dla podanego NAS."""
         from pyrad.client import Client
         client = Client(server=nas_ip, secret=self.secret, dict=self.dictionary(),
                         coaport=int(port or self.coaport or 3799))
@@ -73,9 +75,8 @@ class RadiusControl:
         client.retries = self.retries
         return client
 
-    # ------------------------------------------------------------------ NAS z config.json
     def configured_nas(self, router=None):
-        """Zwraca jawnie skonfigurowany adres IP do CoA/DM z config.json (lub None)."""
+        """Zwraca adres NAS dla CoA/DM skonfigurowany w config.json albo None."""
         if router and self.nas_resolver:
             try:
                 resolved = self.nas_resolver(router)
@@ -114,13 +115,13 @@ class RadiusControl:
 
         return None
 
-    # ------------------------------------------------------------------ sesja (cache / radacct)
     def _cache_key(self, username=None, ip=None):
+        """Buduje klucz cache sesji dla loginu lub IP."""
         ident = (username or ip or "").strip().lower()
         return f"radius:session:{ident}"
 
     def _session_from_redis_cache(self, username=None, ip=None):
-        """Próbuje odczytać sesję bezpośrednio z SessionCache w Redisie (mpagr:cache:sessions)."""
+        """Szuka sesji po IP lub loginie w cache sesji w Redisie."""
         if self.state is None:
             return None
         r = getattr(self.state, "r", None)
@@ -167,7 +168,7 @@ class RadiusControl:
         return None
 
     def session(self, username=None, ip=None):
-        """Zwraca najnowszą aktywną sesję z radacct."""
+        """Zwraca najnowszą aktywną sesję z radacct albo None."""
         if self.db is None:
             return None
         try:
@@ -186,14 +187,10 @@ class RadiusControl:
         return None
 
     def resolve(self, username, router=None, session_id=None, ip=None):
-        """Zwraca (Acct-Session-Id, NAS).
+        """Zwraca parę (Acct-Session-Id, NAS).
 
-        Acct-Session-Id:
-          1. przekazany z cache routera (session_id) lub odczytany z SessionCache
-          2. najnowsza aktywna sesja z radacct
-        NAS:
-          1. jawny parametr w config.json (radius_nas / nas_ip)
-          2. nasipaddress z radacct (gdy parametr w config.json jest pusty)
+        Identyfikator pochodzi z argumentu lub cache sesji, a w razie braku z radacct.
+        NAS pochodzi z config.json, a w razie braku z radacct.
         """
         cached_id = str(session_id).strip() if session_id else None
         source = "cache routera" if cached_id else None
@@ -210,7 +207,7 @@ class RadiusControl:
         db_id = None
         db_nas = None
 
-        # Odpytaj radacct tylko gdy brakuje session_id lub gdy w config.json nie podano NAS
+        # radacct tylko gdy brakuje session_id lub adresu NAS w config.json.
         if not cached_id or not cfg_nas:
             info = self.session(username=username, ip=ip)
             if info:
@@ -225,7 +222,7 @@ class RadiusControl:
         if not resolved_id:
             self.logger.display(
                 "e2",
-                f"{username}: brak aktywnego Acct-Session-Id (cache routera + radacct) - nie wysyłam",
+                f"{username}: brak aktywnego Acct-Session-Id (cache routera + radacct), pakiet nie został wysłany",
                 "RADIUS",
             )
         else:
@@ -240,6 +237,7 @@ class RadiusControl:
 
     @staticmethod
     def _reply_attr(reply, name):
+        """Zwraca pierwszy atrybut odpowiedzi RADIUS o podanej nazwie albo None."""
         try:
             value = reply[name]
         except (KeyError, TypeError, AttributeError):
@@ -252,6 +250,7 @@ class RadiusControl:
 
     @staticmethod
     def _disconnect_cause_text(value):
+        """Zamienia kod Error-Cause na opis."""
         if value is None:
             return None
         try:
@@ -278,9 +277,9 @@ class RadiusControl:
         }
         return "%s (%s)" % (descriptions.get(cause, "nieznany Error-Cause"), cause)
 
-    # ------------------------------------------------------------------ wysyłka
     def send(self, code, username, attributes, nas=None, session_id=None,
              router=None, ip=None):
+        """Wysyła pakiet CoA lub Disconnect i zwraca wynik jako słownik."""
         from pyrad import packet as pkt
 
         is_coa = code == pkt.CoARequest
@@ -303,7 +302,7 @@ class RadiusControl:
                 "ip": ip,
                 "router": router,
                 "nas": nas,
-                "error": "brak Acct-Session-Id (cache routera + radacct puste) - pakiet niewysłany",
+                "error": "brak Acct-Session-Id (cache routera i radacct), pakiet nie został wysłany",
             }
 
         if not nas:
@@ -403,6 +402,7 @@ class RadiusControl:
 
     @staticmethod
     def _exc_text(exc):
+        """Zwraca czytelny opis wyjątku, także dla braku odpowiedzi NAS."""
         text = str(exc).strip()
         if text:
             return f"{type(exc).__name__}: {text}"
@@ -412,6 +412,7 @@ class RadiusControl:
 
     def coa(self, username, down, up, nas=None, session_id=None,
             router=None, ip=None):
+        """Wysyła CoA ze zmianą prędkości (down i up w kb/s)."""
         from pyrad import packet as pkt
 
         attributes = {
@@ -431,6 +432,7 @@ class RadiusControl:
 
     def disconnect(self, username, nas=None, session_id=None,
                    router=None, ip=None):
+        """Wysyła Disconnect-Request."""
         from pyrad import packet as pkt
 
         return self.send(
@@ -444,6 +446,7 @@ class RadiusControl:
         )
 
     def health(self):
+        """Zwraca stan konfiguracji modułu RADIUS."""
         return {
             "secret": bool(self.secret),
             "dictionary": str(self.dictionary_path),
@@ -455,6 +458,7 @@ class RadiusControl:
 
 
 def _main(argv=None):
+    """Obsługuje diagnostyczne wywołanie z linii poleceń."""
     from .config import ConfigLoader
     from .db import DB
     from .redis_server import RedisGuard
@@ -469,7 +473,7 @@ def _main(argv=None):
     parser.add_argument("--session-id", default=None, help="jawny Acct-Session-Id")
     parser.add_argument("--coa", nargs=2, type=int, metavar=("DOWN", "UP"))
     parser.add_argument("--disconnect", action="store_true")
-    parser.add_argument("--send", action="store_true", help="faktycznie wyślij pakiet")
+    parser.add_argument("--send", action="store_true", help="wyślij pakiet (bez tej opcji tylko podgląd)")
     args = parser.parse_args(argv)
 
     cfg = ConfigLoader(args.config).getConfig()

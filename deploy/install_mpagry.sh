@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
-# install_mpagr.sh - instalator i aktualizator MPAGR (Debian 12/13).
+# install_mpagr.sh: instalator i aktualizator MPAGR (Debian 12/13).
 #
-# SAMODZIELNY: wszystkie pliki (systemd, PAM, config startowy) ma wbudowane.
+# Skrypt samodzielny: wszystkie pliki (systemd, PAM, config startowy) ma wbudowane.
 # Nie nadpisuje istniejącego /etc/mpagr/data/config.json.
 #
-# Uzycie:
+# Użycie:
 #   sudo ./install_mpagr.sh --check              # tylko diagnostyka
 #   sudo ./install_mpagr.sh --install            # instalacja od zera
 #   sudo ./install_mpagr.sh --upgrade            # git pull + pip + restart
-#   sudo ./install_mpagr.sh --uninstall          # usun serwis (dane zostaja)
-#   sudo ./install_mpagr.sh --uninstall --purge  # usun takze dane
-#   sudo ./install_mpagr.sh --dry-run            # pokaz plan bez zmian
+#   sudo ./install_mpagr.sh --uninstall          # usuwa usługę (dane zostają)
+#   sudo ./install_mpagr.sh --uninstall --purge  # usuwa także dane
+#   sudo ./install_mpagr.sh --dry-run            # pokazuje plan bez zmian
 #
-# Zmienne srodowiskowe (opcjonalne):
-#   MPAGR_REPO_URL   domyslnie https://git.system.multiplay.pl/di/mpagry.git
-#   MPAGR_BRANCH     domyslnie main
-#   MPAGR_DEPLOY_KEY sciezka do klucza SSH dla git (opcja)
-#   MPAGR_APP_DIR    domyslnie /opt/mpagr
-#   MPAGR_ETC_DIR    domyslnie /etc/mpagr
-#   MPAGR_DATA_DIR   domyslnie /var/lib/mpagr
-#   MPAGR_LOG_DIR    domyslnie /var/log/mpagr
-#   MPAGR_USER       domyslnie mpagr
-#   MPAGR_GROUP      domyslnie mpagr
-#   MPAGR_SERVICE    domyslnie mpagr
+# Zmienne środowiskowe (opcjonalne):
+#   MPAGR_REPO_URL   domyślnie https://git.system.multiplay.pl/di/mpagry.git
+#   MPAGR_BRANCH     domyślnie main
+#   MPAGR_DEPLOY_KEY ścieżka do klucza SSH dla git (opcjonalnie)
+#   MPAGR_APP_DIR    domyślnie /opt/mpagr
+#   MPAGR_ETC_DIR    domyślnie /etc/mpagr
+#   MPAGR_DATA_DIR   domyślnie /var/lib/mpagr
+#   MPAGR_LOG_DIR    domyślnie /var/log/mpagr
+#   MPAGR_USER       domyślnie mpagr
+#   MPAGR_GROUP      domyślnie mpagr
+#   MPAGR_SERVICE    domyślnie mpagr
 
 set -Eeuo pipefail
 
@@ -52,7 +52,7 @@ APT_PACKAGES=(
   jq
 )
 
-# ------------------------------------------------------------------ logowanie
+# logowanie
 C_OK=""; C_ERR=""; C_WARN=""; C_DIM=""; C_OFF=""
 if [ -t 1 ]; then
   C_OK=$'\033[92m'; C_ERR=$'\033[91m'; C_WARN=$'\033[93m'
@@ -73,7 +73,7 @@ run() {
   "$@"
 }
 
-# ------------------------------------------------------------------ sprawdzenia
+# sprawdzenia
 need_root() {
   [ "$(id -u)" -eq 0 ] || die "Uruchom jako root (sudo)."
 }
@@ -163,7 +163,7 @@ do_check() {
     || warn "Brak konfiguracji: $ETC_DIR/data/config.json"
 }
 
-# ------------------------------------------------------------------ apt
+# apt
 apt_prepare() {
   step "Pakiety systemowe (apt)"
   export DEBIAN_FRONTEND=noninteractive
@@ -172,7 +172,7 @@ apt_prepare() {
   ok "Pakiety zainstalowane"
 }
 
-# ------------------------------------------------------------------ uzytkownik
+# użytkownik
 ensure_user() {
   step "Uzytkownik systemowy"
   if getent group "$RUN_GROUP" >/dev/null; then
@@ -190,7 +190,7 @@ ensure_user() {
     ok "Utworzono uzytkownika $RUN_USER"
   fi
 
-  # PAM (pam_unix) musi czytac /etc/shadow. Grupa 'shadow' + CAP_DAC_OVERRIDE.
+  # PAM (pam_unix) musi czytać /etc/shadow. Grupa 'shadow' + CAP_DAC_OVERRIDE.
   if getent group shadow >/dev/null; then
     run usermod -aG shadow "$RUN_USER"
     ok "Dodano $RUN_USER do grupy shadow"
@@ -211,7 +211,7 @@ ensure_dirs() {
   ok "Katalogi przygotowane"
 }
 
-# ------------------------------------------------------------------ kod
+# kod
 git_env() {
   local key="${MPAGR_DEPLOY_KEY:-}"
   if [ -n "$key" ]; then
@@ -251,7 +251,7 @@ upgrade_code() {
   ok "Kod zaktualizowany do origin/$REPO_BRANCH"
 }
 
-# ------------------------------------------------------------------ venv
+# venv
 ensure_venv() {
   step "Srodowisko Python"
   if [ ! -x "$APP_DIR/.venv/bin/python" ]; then
@@ -270,7 +270,7 @@ ensure_venv() {
   run chown -R root:"$RUN_GROUP" "$APP_DIR/.venv"
 }
 
-# ------------------------------------------------------------------ konfiguracja
+# konfiguracja
 write_config() {
   local target="$ETC_DIR/data/config.json"
   step "Konfiguracja"
@@ -506,11 +506,11 @@ write_env() {
 
   umask 077
   cat > "$target" <<ENV
-# MPAGR - sekrety. Plik tylko dla roota (0600).
+# MPAGR: sekrety. Plik tylko dla roota (0600).
 MPAGR_CONFIG=$ETC_DIR/data/config.json
 MPAGR_SESSION_SECRET=$secret
 
-# Hasla do baz - uzupelnij przed wylaczeniem dry_run
+# Hasła do baz, do uzupełnienia przed wyłączeniem dry_run
 MPAGR_AGR_DB_PASSWORD=
 MPAGR_IPAM_DB_PASSWORD=
 MPAGR_RADIUS_DB_PASSWORD=
@@ -554,7 +554,7 @@ ensure_pam() {
   fi
   cat > "$target" <<'PAM'
 #%PAM-1.0
-# MPAGR - logowanie kontami systemowymi (tylko uwierzytelnianie).
+# MPAGR: logowanie kontami systemowymi (tylko uwierzytelnianie).
 auth       required   pam_env.so
 auth       required   pam_unix.so try_first_pass nullok
 account    required   pam_unix.so
@@ -590,11 +590,11 @@ ExecStart=$APP_DIR/.venv/bin/python $APP_DIR/main.py run
 Restart=on-failure
 RestartSec=10
 
-# PAM czyta /etc/shadow - potrzebne jest obejscie DAC.
+# PAM czyta /etc/shadow, potrzebne jest obejście DAC.
 AmbientCapabilities=CAP_DAC_OVERRIDE
 CapabilityBoundingSet=CAP_DAC_OVERRIDE
 
-# Lekkie utwardzenie
+# Podstawowe utwardzenie usługi
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=full
@@ -698,7 +698,7 @@ ${C_DIM}Pamietaj: accel domyslnie ma mode=monitor - nic nie rozlacza.${C_OFF}
 EOF
 }
 
-# ------------------------------------------------------------------ tryby
+# tryby
 do_install() {
   need_root; is_debian
   step "Instalacja MPAGR"

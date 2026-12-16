@@ -1,4 +1,4 @@
-"""Kolejka zadań (redis) + hashid + wyniki do odpytania przez API."""
+"""Kolejka zadań w Redisie z identyfikatorami i wynikami dostępnymi przez API."""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,9 @@ STATUSES = ("queued", "running", "done", "error")
 
 
 class JobManager:
+    """Przyjmuje zadania, wykonuje je i przechowuje ich stan."""
     def __init__(self, client, logger=None, prefix="mpagr", ttl=3600):
+        """Ustawia klucze Redisa i czas przechowywania zadań."""
         self.r = client
         self.logger = logger or Logger()
         self.prefix = prefix
@@ -24,19 +26,22 @@ class JobManager:
         self.handlers = {}
         self._stop = threading.Event()
 
-    # ------------------------------------------------------------------ API
     def register(self, kind, handler):
+        """Rejestruje funkcję obsługującą dany typ zadania."""
         self.handlers[kind] = handler
         return self
 
     def _key(self, job_id):
+        """Zwraca klucz Redisa zadania."""
         return f"{self.prefix}:job:{job_id}"
 
     @staticmethod
     def new_id(kind="job"):
+        """Generuje identyfikator zadania."""
         return f"{kind[:3]}{int(time.time()):x}{secrets.token_hex(3)}"
 
     def submit(self, kind: str, payload: dict | None = None, wait: bool = False):
+        """Tworzy zadanie; przy wait=True wykonuje je od razu, w przeciwnym razie dodaje do kolejki."""
         if kind not in self.handlers:
             raise ValueError(f"nieznany typ zadania: {kind}")
         job_id = self.new_id(kind)
@@ -60,6 +65,7 @@ class JobManager:
         return self.get(job_id)
 
     def get(self, job_id):
+        """Zwraca zadanie o podanym identyfikatorze albo None."""
         raw = self.r.hgetall(self._key(job_id))
         if not raw:
             return None
@@ -76,21 +82,25 @@ class JobManager:
         return raw
 
     def recent(self, limit=25):
+        """Zwraca ostatnio utworzone zadania."""
         ids = self.r.lrange(self.recent_key, 0, int(limit) - 1) or []
         return [job for job in (self.get(i) for i in ids) if job]
 
     def size(self):
+        """Zwraca liczbę zadań w kolejce."""
         return int(self.r.llen(self.queue))
 
     def stats(self):
+        """Zwraca długość kolejki i obsługiwane typy zadań."""
         return {"queue": self.size(), "kinds": sorted(self.handlers)}
 
-    # ------------------------------------------------------------------ wykonanie
     def _update(self, job_id, **fields):
+        """Zapisuje pola zadania i odnawia jego czas życia."""
         self.r.hset(self._key(job_id), mapping={k: str(v) for k, v in fields.items()})
         self.r.expire(self._key(job_id), self.ttl)
 
     def _run(self, job_id):
+        """Wykonuje oczekujące zadanie i zapisuje wynik."""
         job = self.get(job_id)
         if not job or job.get("status") not in ("queued",):
             return
@@ -123,6 +133,7 @@ class JobManager:
             self._update(job_id, status="error", error=str(exc), updated=time.time())
 
     def worker(self):
+        """Pętla pobierająca i wykonująca zadania z kolejki."""
         self.logger.display("1v", f"worker start (queue={self.queue})", "JOBS")
         while not self._stop.is_set():
             try:
@@ -140,4 +151,5 @@ class JobManager:
                 self.logger.log("exception", f"job {job_id}: {exc}", "JOBS")
 
     def stop(self):
+        """Zatrzymuje pętlę worker()."""
         self._stop.set()

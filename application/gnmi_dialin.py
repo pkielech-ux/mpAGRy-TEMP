@@ -1,4 +1,4 @@
-"""gNMI dial-in: AccessUsers z NE8000 -> wspólny TelemetryStore."""
+"""Odbiór sesji z NE8000 przez gNMI i ich przechowywanie we wspólnym TelemetryStore."""
 from __future__ import annotations
 
 import json
@@ -17,6 +17,7 @@ INTERVAL_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$", re.I)
 
 
 def interval_seconds(value, default=300.0):
+    """Zamienia interwał (np. '300s', '5m', liczba) na sekundy."""
     if isinstance(value, (int, float)):
         return float(value)
     match = INTERVAL_RE.match(str(value or ""))
@@ -28,6 +29,7 @@ def interval_seconds(value, default=300.0):
 
 
 def norm_key(name):
+    """Sprowadza nazwę pola do małych liter i cyfr, bez modułu YANG i ścieżki."""
     text = MODULE_PREFIX_RE.sub("", str(name or "").strip())
     if "/" in text:
         text = text.rsplit("/", 1)[-1]
@@ -105,6 +107,7 @@ COUNTER_FIELDS = {
 
 
 def _canonical(key, path_keys):
+    """Zwraca nazwę parametru MPAGR dla pola gNMI lub jego ścieżki albo None."""
     candidates = [norm_key(key)]
     for part in reversed(path_keys or ()):
         candidates.append(norm_key(part))
@@ -118,6 +121,7 @@ def _canonical(key, path_keys):
 
 
 def _scalar(value):
+    """Zwraca wartość prostą (napis, liczbę, bool) albo None."""
     if isinstance(value, (dict, list)):
         return None
     if isinstance(value, bool):
@@ -128,6 +132,7 @@ def _scalar(value):
 
 
 def _counter_value(value):
+    """Zamienia licznik (liczba, napis, para high/low) na liczbę całkowitą."""
     if value is None:
         return None
     if isinstance(value, bool):
@@ -155,6 +160,7 @@ def _counter_value(value):
 
 
 def flatten_leaves(node, path=()):
+    """Zwraca kolejne liście drzewa jako (ścieżka, nazwa, wartość)."""
     if not isinstance(node, dict):
         return
     for key, value in node.items():
@@ -171,19 +177,19 @@ def flatten_leaves(node, path=()):
             yield path + (name,), name, value
 
 GNMI_LEAF_MAP = {
-    # IPv4: liczniki bajtow i pakietow
+    # IPv4: liczniki bajtów i pakietów
     "ip4flwupstbyt": "Up bytes number(high,low)",
     "ip4flwdnstbyt": "Down bytes number(high,low)",
     "ip4flwupstpkt": "Up packets number(high,low)",
     "ip4flwdnstpkt": "Down packets number(high,low)",
 
-    # IPv6: liczniki bajtow i pakietow
+    # IPv6: liczniki bajtów i pakietów
     "ip6flwupstbyt": "IPV6 Up bytes number(high,low)",
     "ip6flwdnstbyt": "IPV6 Down bytes number(high,low)",
     "ip6flwupstpkt": "IPV6 Up packets number(high,low)",
     "ip6flwdnstpkt": "IPV6 Down packets number(high,low)",
 
-    # Realtime: inbound=upload, outbound=download
+    # Prędkości bieżące: inbound to wysyłanie, outbound to pobieranie.
     "ip4acctupflw": "Ipv4 Realtime speed inbound",
     "ip4acctdnflw": "Ipv4 Realtime speed outbound",
     "ip6acctupflw": "Ipv6 Realtime speed inbound",
@@ -192,12 +198,12 @@ GNMI_LEAF_MAP = {
 
 
 def is_user_node(node):
-    """Rozpoznaje pelny access-table, zachowujac wszystkie sekcje usera."""
+    """Rozpoznaje węzeł opisujący sesję użytkownika, także pełny rekord access-table."""
     if not isinstance(node, dict):
         return False
 
-    # Pelny access-table. Zwracamy True od razu, zeby ekstrakcja nie schodzila
-    # tylko do access-user-basic-info.
+    # Pełny rekord access-table: zwracamy True od razu, aby ekstrakcja nie zeszła
+    # do samej gałęzi access-user-basic-info.
     basic = node.get("access-user-basic-info")
     if isinstance(basic, dict):
         username = (
@@ -208,7 +214,7 @@ def is_user_node(node):
         if username:
             return True
 
-    # Fallback dla pojedynczych, prostych rekordow.
+    # Wariant dla pojedynczych, prostych rekordów.
     keys = {str(key).lower() for key in node}
     has_name = bool(keys & {
         "user-name", "username", "access-user-name", "login",
@@ -222,11 +228,12 @@ def is_user_node(node):
 
 
 def to_params(node):
+    """Zamienia rekord gNMI na słownik parametrów o nazwach z 'display access-user'."""
     if not isinstance(node, dict):
         return {}
 
-        # extract_from_gnmic() moze zwrocic opakowanie access-table zamiast
-        # samego rekordu usera. Odwijamy je przed jakakolwiek konwersja.
+        # extract_from_gnmic() może zwrócić opakowanie access-table zamiast
+        # samego rekordu użytkownika, dlatego rozpakowujemy je przed konwersją.
     if "access-user-basic-info" not in node:
         queue = [node]
         visited = set()
@@ -257,8 +264,8 @@ def to_params(node):
         return {}
     params = {}
     nat_start = nat_end = None
-    # Liczniki odczytujemy bezposrednio z galezi flow-statistic-info.
-    # Nie przechodza przez aliasy ani przez spłaszczanie YANG.
+    # Liczniki odczytujemy bezpośrednio z gałęzi flow-statistic-info,
+    # z pominięciem aliasów i spłaszczania drzewa YANG.
     direct_counters = {
         "ip4-flw-up-st-byt": "Up bytes number(high,low)",
         "ip4-flw-dn-st-byt": "Down bytes number(high,low)",
@@ -275,7 +282,7 @@ def to_params(node):
     for leaf, canonical in direct_counters.items():
         value = flow.get(leaf)
 
-        # Wariant bez zlozenia hi/lo: liście '-hi' i '-lo' osobno.
+        # Wariant z osobnymi liśćmi '-hi' i '-lo'.
         if value is None:
             high = flow.get(leaf + "-hi")
             low = flow.get(leaf + "-lo")
@@ -293,8 +300,8 @@ def to_params(node):
     for path_keys, leaf, value in flatten_leaves(node):
         canonical = _canonical(leaf, path_keys)
 
-        # Liczniki MUSZĄ być obsłużone przed _scalar():
-        # high/low to słownik, którego _scalar() normalnie odrzuca.
+        # Liczniki obsługujemy przed _scalar(), ponieważ para high/low
+        # jest słownikiem, który _scalar() odrzuca.
         if canonical in COUNTER_FIELDS:
             number = _counter_value(value)
             if number is not None:
@@ -344,6 +351,7 @@ def to_params(node):
 
 
 def _shallow_is_user(node):
+    """Sprawdza, czy węzeł zawiera zarówno login, jak i adres IP."""
     if not isinstance(node, dict):
         return False
     keys = set()
@@ -356,9 +364,11 @@ def _shallow_is_user(node):
 
 
 def extract_user_nodes(obj, _depth=0, _limit=20000):
+    """Wyszukuje w strukturze węzły opisujące sesje użytkowników."""
     found = []
 
     def walk(node, depth=0):
+        """Przegląda rekurencyjnie drzewo i zbiera węzły sesji."""
         if depth > 24 or len(found) >= _limit:
             return
         if isinstance(node, list):
@@ -378,9 +388,11 @@ def extract_user_nodes(obj, _depth=0, _limit=20000):
 
 
 def extract_from_gnmic(payload):
+    """Wydobywa rekordy sesji z odpowiedzi gnmic."""
     found = []
 
     def walk(obj, depth=0):
+        """Przegląda rekurencyjnie aktualizacje zawarte w odpowiedzi."""
         if depth > 24:
             return
         if isinstance(obj, list):
@@ -415,7 +427,9 @@ def extract_from_gnmic(payload):
 
 
 class TelemetryAccessUsers(dict):
+    """Sesje jednego routera: login i parametry oraz duplikaty loginów."""
     def __init__(self, source="gnmi", router=None):
+        """Tworzy pusty zbiór sesji ze wskazaniem źródła i routera."""
         super().__init__()
         self.duplicates = {}
         self.source = source
@@ -425,16 +439,20 @@ class TelemetryAccessUsers(dict):
         self.notifications = 0
 
     def get_param(self, username, param, default=None):
+        """Zwraca parametr sesji podanego użytkownika lub wartość domyślną."""
         return self.get(username, {}).get(param, default)
 
     def column(self, param):
+        """Zwraca słownik login: wartość wskazanego parametru."""
         return {user: params.get(param) for user, params in self.items()}
 
     def find(self, param, value):
+        """Zwraca loginy, których parametr ma podaną wartość."""
         return [user for user, params in self.items()
                 if params.get(param) == value]
 
     def parameters(self):
+        """Zwraca nazwy wszystkich parametrów występujących w sesjach."""
         names = {}
         for params in self.values():
             names.update(dict.fromkeys(params))
@@ -442,11 +460,13 @@ class TelemetryAccessUsers(dict):
 
     @property
     def age(self):
+        """Zwraca wiek danych w sekundach lub None."""
         if not self.updated_at:
             return None
         return round(time.time() - self.updated_at, 1)
 
     def param_list(self):
+        """Zwraca listę parametrów wszystkich sesji wraz z duplikatami."""
         out = []
         for params in self.values():
             out.append(params)
@@ -455,7 +475,12 @@ class TelemetryAccessUsers(dict):
 
 
 class TelemetryStore:
+    """Bezpieczny wątkowo magazyn sesji z telemetrii, z wygasaniem próbek."""
     def __init__(self, expire_factor=2.5, min_expire=120.0):
+        """Tworzy pusty magazyn.
+
+        Sesja wygasa po expire_factor interwałach, ale nie wcześniej niż po min_expire sekundach.
+        """
         self._lock = threading.RLock()
         self.expire_factor = float(expire_factor)
         self.min_expire = float(min_expire)
@@ -467,31 +492,41 @@ class TelemetryStore:
         self._managed = set()
 
     def manage(self, router):
+        """Oznacza router jako odczytywany przez gNMI."""
         self._managed.add(router)
 
     def is_managed(self, router):
+        """Sprawdza, czy router jest odczytywany przez gNMI."""
         return router in self._managed
 
     def ssh_done(self, router):
-        """Event: pierwszy odczyt SSH routera zakonczony -> mozna startowac gNMI."""
+        """Zwraca zdarzenie sygnalizujące koniec pierwszego odczytu SSH routera.
+
+        Po nim można rozpocząć odczyty gNMI.
+        """
         with self._lock:
             return self._ssh_done.setdefault(router, threading.Event())
 
     def set_max_age(self, router, seconds):
-        """router.<NAZWA>.access_telemetry_max_age - tyle probka musi przezyc."""
+        """Ustawia minimalny czas życia próbki (access_telemetry_max_age) w sekundach."""
         self._max_age[router] = float(seconds or 0)
 
     def set_interval(self, router, seconds):
+        """Ustawia oczekiwany interwał próbek routera, co najmniej 10 sekund."""
         self._interval[router] = max(10.0, float(seconds or 300))
 
     def expire_after(self, router):
+        """Zwraca czas w sekundach, po którym sesja routera wygasa."""
         return max(self.min_expire,
                    self._interval.get(router, 300.0) * self.expire_factor,
                    self._max_age.get(router, 0.0))
 
     def ingest_params(self, router, params_list, source="gnmi",
                       read_started=None):
-        """Zapisuje nową próbkę; pusta próbka NIE zmienia last_ingest."""
+        """Zapisuje nową próbkę i zwraca liczbę nowych sesji.
+
+        Pusta próbka nie zmienia czasu ostatniego odczytu.
+        """
         if not router:
             return 0
 
@@ -522,22 +557,22 @@ class TelemetryStore:
 
                 keys.add(key)
                 previous = bucket.get(key)
-                # nowy uzytkownik pod tym samym indeksem = nowa sesja
+                # Inny login pod tym samym indeksem oznacza nową sesję.
                 if previous is None or str(
                         previous[0].get("User name") or "").strip().lower() != name:
                     added += 1
                     bucket[key] = (params, now, router)
                     continue
 
-                # Aktualizacja istniejącego rekordu — bez usuwania pól,
+                # Aktualizacja istniejącego rekordu bez usuwania pól,
                 # których nie ma w nowej próbce.
                 previous, _seen, _router = bucket[key]
                 merged = dict(previous)
                 merged.update(params)
                 bucket[key] = (merged, now, router)
 
-            # Odczyt kolumnowy to pelna migawka: sesje, ktorych w niej nie ma,
-            # juz nie istnieja. Przy podejrzanie malej probce nic nie usuwamy.
+            # Odczyt kolumnowy to pełna migawka: sesje, których w niej nie ma,
+            # już nie istnieją. Przy podejrzanie małej próbce nic nie usuwamy.
             last_size = (self._meta.get(router) or {}).get("last_ingest_size") or 0
             if (source == "gnmi-columns" and keys
                     and len(keys) >= 0.9 * last_size):
@@ -563,14 +598,15 @@ class TelemetryStore:
                 meta["source"] = source
                 meta["last_error"] = None
             else:
-                # Ważne: NIE aktualizujemy last_ingest przy błędzie/pustej próbce.
+                # Błąd lub pusta próbka nie zmienia last_ingest.
                 meta["errors"] = int(meta.get("errors") or 0) + 1
-                meta["last_error"] = "pusta probka danych"
+                meta["last_error"] = "pusta próbka danych"
 
         return added
 
 
     def ingest_payload(self, router, payload, source="gnmi"):
+        """Przetwarza odpowiedź gnmic; zwraca liczbę rekordów i liczbę rekordów z loginem."""
         nodes = extract_from_gnmic(payload)
         if not nodes:
             return 0, 0
@@ -580,12 +616,14 @@ class TelemetryStore:
         return len(nodes), len(params_list)
 
     def mark_error(self, router, message):
+        """Zapisuje błąd odczytu routera."""
         with self._lock:
             meta = self._meta.setdefault(router, {})
             meta["errors"] = int(meta.get("errors") or 0) + 1
             meta["last_error"] = str(message)[:300]
 
     def _live(self, router):
+        """Usuwa wygasłe sesje routera i zwraca pozostałe."""
         expire = self.expire_after(router)
         now = time.time()
         with self._lock:
@@ -596,7 +634,10 @@ class TelemetryStore:
             return list(bucket.values())
 
     def users(self, router, require_pppoe=True):
-        """Zwraca AccessUsers zawierajace PPPoE i IPOE."""
+        """Zwraca aktualne sesje routera.
+
+        Przy require_pppoe pozostawia tylko sesje PPPoE i IPoE, o ile typy są znane.
+        """
         from .client import normalize_access_type
 
         rows = self._live(router)
@@ -638,14 +679,17 @@ class TelemetryStore:
 
 
     def param_list(self, router, require_pppoe=True):
+        """Zwraca listę parametrów aktualnych sesji routera."""
         return self.users(router, require_pppoe).param_list()
 
     def age(self, router):
+        """Zwraca czas w sekundach od ostatniej próbki lub None."""
         meta = self._meta.get(router) or {}
         last = meta.get("last_ingest")
         return None if not last else round(time.time() - last, 1)
 
     def status(self):
+        """Zwraca stan danych dla każdego routera."""
         with self._lock:
             out, now = {}, time.time()
             for router, bucket in self._routers.items():
@@ -661,6 +705,7 @@ class TelemetryStore:
             return out
 
     def drop(self, router):
+        """Usuwa dane routera."""
         with self._lock:
             self._routers.pop(router, None)
             self._meta.pop(router, None)
@@ -672,7 +717,9 @@ STORE = TelemetryStore()
 
 
 class GnmiRouter(threading.Thread):
+    """Wątek odczytujący sesje jednego routera przez gnmic."""
     def __init__(self, name, address, cfg, logger=None, store=None):
+        """Odczytuje konfigurację gNMI routera."""
         super().__init__(name="GNMI-%s" % name, daemon=True)
         self.router = name
         self.address = address
@@ -706,9 +753,11 @@ class GnmiRouter(threading.Thread):
                                 interval_seconds(self.sample_interval, 300))
 
     def log(self, level, text):
+        """Zapisuje komunikat w logu z nazwą routera."""
         self.logger.display(level, text, self.router)
 
     def command(self):
+        """Buduje polecenie subskrypcji gnmic."""
         cmd = [self.binary, "-a", self.address]
         if self.username:
             cmd += ["-u", self.username]
@@ -728,23 +777,26 @@ class GnmiRouter(threading.Thread):
         return cmd
 
     def _env(self):
+        """Zwraca środowisko procesu gnmic z hasłem w GNMIC_PASSWORD."""
         env = dict(os.environ)
         if self.password:
             env["GNMIC_PASSWORD"] = self.password
         return env
 
     def _next_backoff(self):
+        """Zwraca czas oczekiwania przed ponowieniem i podwaja następny."""
         wait = self._backoff
         self._backoff = min(self._backoff * 2, self.restart_delay_max)
         return wait
 
     def _run_columns(self):
+        """Cyklicznie odczytuje tabelę access kolumnami."""
         from . import gnmi_columns
         wait = 5.0
         gate = self.store.ssh_done(self.router)
         deadline = time.time() + 1800
         if not gate.is_set():
-            self.log("1v", "gNMI: czekam na koniec pierwszego odczytu SSH")
+            self.log("1v", "gNMI: oczekiwanie na koniec pierwszego odczytu SSH")
         while not (gate.is_set() or self._stop.is_set() or time.time() > deadline):
             gate.wait(2)
         while not self._stop.is_set():
@@ -767,23 +819,24 @@ class GnmiRouter(threading.Thread):
                 if nodes:
                     wait = max(30.0, interval_seconds(self.sample_interval, 300))
                     self._backoff = self.restart_delay
-                    self.log("1v", "kolumny: %d userow w %.1fs (w cache: %d)"
+                    self.log("1v", "kolumny: %d użytkowników w %.1fs (w cache: %d)"
                              % (len(nodes), time.time() - started,
                                 len(self.store.users(self.router))))
                 else:
-                    self.store.mark_error(self.router, "kolumny: 0 userow")
+                    self.store.mark_error(self.router, "kolumny: 0 użytkowników")
                     wait = self._next_backoff()
-                    self.log("e1", "kolumny: 0 userow - ponowie za %.0fs" % wait)
+                    self.log("e1", "kolumny: 0 użytkowników, ponowienie za %.0fs" % wait)
             except Exception as exc:
                 self.store.mark_error(self.router, exc)
                 self.last_error = str(exc)
                 wait = self._next_backoff()
-                self.log("e2", "kolumny: %s - ponowie za %.0fs" % (exc, wait))
+                self.log("e2", "kolumny: %s, ponowienie za %.0fs" % (exc, wait))
             finally:
                 GNMI_INFLIGHT.discard(self.router)
             self._stop.wait(wait)
 
     def run(self):
+        """Odczytuje dane w trybie columns albo utrzymuje subskrypcję gnmic."""
         if self.mode == "columns":
             return self._run_columns()
         if not shutil.which(self.binary) and not os.path.exists(self.binary):
@@ -837,12 +890,13 @@ class GnmiRouter(threading.Thread):
 
             tail = self._stderr_tail[-1] if self._stderr_tail else "-"
             wait = self._next_backoff()
-            self.log("e1", "gnmic rc=%s - restart za %.0fs | %s"
+            self.log("e1", "gnmic rc=%s, restart za %.0fs | %s"
                      % (proc.returncode, wait, tail))
             self._stop.wait(wait)
         self.log("i", "gNMI dial-in stop")
 
     def _drain_stderr(self, proc):
+        """Zbiera komunikaty błędów procesu gnmic."""
         try:
             for line in proc.stderr:
                 text = (line or "").rstrip()
@@ -856,6 +910,7 @@ class GnmiRouter(threading.Thread):
             pass
 
     def _handle_line(self, line):
+        """Przetwarza jeden wiersz JSON z subskrypcji."""
         text = (line or "").strip()
         if not text or text[0] not in "{[":
             return
@@ -863,7 +918,7 @@ class GnmiRouter(threading.Thread):
         try:
             payload = json.loads(text)
         except ValueError:
-            self.log("e3", "nie-JSON: %s" % text[:120])
+            self.log("e3", "odpowiedź nie jest poprawnym JSON: %s" % text[:120])
             return
         try:
             nodes, params = self.store.ingest_payload(self.router, payload,
@@ -878,12 +933,13 @@ class GnmiRouter(threading.Thread):
             self._backoff = self.restart_delay
         total = len(self.store.users(self.router))
         if self.notifications <= 3 or self.notifications % 10 == 0:
-            self.log("1v", "notyfikacja #%d: %d userow w JSON, %d w cache"
+            self.log("1v", "notyfikacja #%d: %d użytkowników w JSON, %d w cache"
                      % (self.notifications, nodes, total))
         elif nodes == 0:
-            self.log("e3", "notyfikacja bez userow (payload %d B)" % len(text))
+            self.log("e3", "notyfikacja bez użytkowników (payload %d B)" % len(text))
 
     def stop(self):
+        """Zatrzymuje wątek i proces gnmic."""
         self._stop.set()
         proc = self._proc
         if proc is not None:
@@ -893,6 +949,7 @@ class GnmiRouter(threading.Thread):
                 pass
 
     def status(self):
+        """Zwraca stan odczytu routera."""
         return {
             "router": self.router,
             "address": self.address,
@@ -909,7 +966,9 @@ class GnmiRouter(threading.Thread):
 
 
 class GnmiDialinManager:
+    """Uruchamia i zatrzymuje wątki gNMI dla skonfigurowanych routerów."""
     def __init__(self, config, logger=None, store=None):
+        """Odczytuje sekcję gnmi konfiguracji."""
         self.config = config or {}
         self.cfg = self.config.get("gnmi") or {}
         self.logger = logger or Logger()
@@ -918,6 +977,7 @@ class GnmiDialinManager:
         self.threads = {}
 
     def _router_configs(self):
+        """Zwraca adres i konfigurację gNMI każdego routera."""
         cfg = self.cfg or {}
         out = {}
         shared = {key: value for key, value in cfg.items() if key != "routers"}
@@ -946,9 +1006,10 @@ class GnmiDialinManager:
         return out
 
     def start(self):
+        """Uruchamia wątki gNMI, o ile gNMI jest włączone."""
         if not self.enabled:
             self.logger.display(
-                "2v", "gNMI dial-in wylaczony (gnmi.enabled=false)", "GNMI"
+                "2v", "gNMI dial-in wyłączony (gnmi.enabled=false)", "GNMI"
             )
             return []
         for name, (address, cfg) in self._router_configs().items():
@@ -967,12 +1028,13 @@ class GnmiDialinManager:
             thread.start()
             self.threads[name] = thread
             self.logger.display(
-                "i", "gNMI: %s -> %s (%s)" % (name, address, cfg.get("sample_interval")),
+                "i", "gNMI: %s, adres %s (%s)" % (name, address, cfg.get("sample_interval")),
                 "GNMI",
             )
         return list(self.threads.values())
 
     def stop(self):
+        """Zatrzymuje wszystkie wątki gNMI."""
         for thread in self.threads.values():
             try:
                 thread.stop()
@@ -981,6 +1043,7 @@ class GnmiDialinManager:
         self.threads = {}
 
     def status(self):
+        """Zwraca stan wątków i magazynu danych."""
         return {
             "enabled": self.enabled,
             "routers": {name: thread.status() for name, thread in self.threads.items()},
@@ -989,6 +1052,7 @@ class GnmiDialinManager:
 
 
 def create_telemetry_router(ctx=None):
+    """Buduje router FastAPI z endpointami /telemetry."""
     from fastapi import APIRouter, Body, HTTPException, Query, Request
 
     router = APIRouter(prefix="/telemetry", tags=["telemetry"])
@@ -1000,6 +1064,7 @@ def create_telemetry_router(ctx=None):
     async def ingest(request: Request,
                      router_name: str = Query(None, alias="router"),
                      kind: str = Query("users"), body: dict = Body(...)):
+        """Przyjmuje dane telemetryczne wskazanego routera w formacie JSON."""
         if not router_name:
             raise HTTPException(status_code=422, detail="brak ?router=NAZWA")
         try:
@@ -1019,6 +1084,7 @@ def create_telemetry_router(ctx=None):
 
     @router.get("/status")
     def status():
+        """Zwraca stan danych telemetrycznych i wątków gNMI."""
         data = {"store": store.status()}
         if manager is not None:
             data["gnmi"] = manager.status()
@@ -1027,6 +1093,7 @@ def create_telemetry_router(ctx=None):
     @router.get("/users")
     def users(router_name: str = Query(None, alias="router"),
               login: str = None, limit: int = Query(50, le=5000)):
+        """Zwraca sesje routera z telemetrii, z opcjonalnym filtrem loginu."""
         if not router_name:
             raise HTTPException(status_code=422, detail="brak ?router=NAZWA")
         access = store.users(router_name)
@@ -1045,8 +1112,9 @@ def create_telemetry_router(ctx=None):
 
     @router.post("/reload")
     def reload():
+        """Uruchamia ponownie wątki gNMI."""
         if manager is None:
-            raise HTTPException(status_code=503, detail="brak managera gNMI")
+            raise HTTPException(status_code=503, detail="menedżer gNMI nie jest dostępny")
         manager.stop()
         manager.start()
         return {"status": "ok", "routers": list(manager.threads)}

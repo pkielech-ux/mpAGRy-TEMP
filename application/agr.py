@@ -1,4 +1,4 @@
-"""MPAGR - spina wszystko: config, redis, cache, routery, DB, RADIUS, jobs, API."""
+"""Składa aplikację MPAGR: konfigurację, Redis, cache, routery, bazę, RADIUS, zadania i API."""
 from __future__ import annotations
 
 import os
@@ -23,29 +23,30 @@ from .redis_server import RedisGuard
 from .router import RouterPool
 from .cache import ActionLog, HistoryStore, SessionCache, StateStore
 import time
-# from .telemetry import TelemetryServer, TelemetryStore
 
 VERSION = "2.0.0"
 
 
 class MPAGR:
+    """Główny obiekt aplikacji."""
     def __init__(self, config_path=None):
+        """Tworzy i łączy komponenty aplikacji."""
         ensure_dirs()
         self.loader = ConfigLoader(config_path)
         self.cfg = self.loader.getConfig()
         self.logger = Logger(self.cfg)
-        self.auth = AuthManager(self.cfg, self.logger)   # fix_v9
+        self.auth = AuthManager(self.cfg, self.logger)
 
         self.logger.display("p0", f"MPAGR {VERSION} start (pid {os.getpid()})", "MAIN")
 
         self.redis_guard = RedisGuard(self.cfg, self.logger)
-        self.r = self.redis_guard.client()  # RedisProxy
+        self.r = self.redis_guard.client()
         prefix = self.cfg.get("redis", {}).get("prefix", "mpagr")
         self.state = StateStore(self.r, prefix)
         self.cache = SessionCache(self.r, prefix)
         self.action_log = ActionLog(self.r, prefix)
         self.logger.attach_redis(self.r, f"{prefix}:log")
-        # --- telemetria gNMI (dial-in przez gnmic) — JEDEN magazyn ---
+        # Telemetria gNMI (dial-in przez gnmic) korzysta z jednego, wspólnego magazynu.
         from . import gnmi_dialin
         self.telemetry_store = gnmi_dialin.STORE
         self.gnmi = gnmi_dialin.GnmiDialinManager(
@@ -99,8 +100,8 @@ class MPAGR:
         self._lock_fh = None
         self._api_server = None
 
-    # ------------------------------------------------------------------ lock
     def acquire_lock(self, name="mpagr") -> bool:
+        """Zakłada blokadę pliku chroniącą przed drugim procesem."""
         import fcntl
         path = CACHE / f"{name}.lock"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +117,7 @@ class MPAGR:
         return True
 
     def release_lock(self):
+        """Zwalnia blokadę pliku."""
         try:
             if self._lock_fh:
                 self._lock_fh.close()
@@ -124,10 +126,11 @@ class MPAGR:
         self._lock_fh = None
 
     def check_redis_server(self):
+        """Czeka na dostępność Redisa."""
         return self.redis_guard.check()
 
-    # ------------------------------------------------------------------ job handlery
     def resolve_client(self, payload: dict):
+        """Wyszukuje w cache sesję po ip albo loginie."""
         ip = payload.get("ip")
         login = payload.get("login") or payload.get("username")
         if ip:
@@ -135,12 +138,12 @@ class MPAGR:
         if login:
             found = self.cache.by_login(login)
             if len(found) > 1:
-                self.logger.display("e1", f"{login}: {len(found)} sesji - biorę pierwszą", "JOBS")
+                self.logger.display("e1", f"{login}: {len(found)} sesji, użyto pierwszej", "JOBS")
             return found[0] if found else None
         return None
 
     def _nas_for_router(self, router_name):
-        """Adres docelowy CoA/DM z config.json (nie używa adresu SSH router.host)."""
+        """Zwraca adres docelowy CoA/DM z config.json (inny niż adres SSH router.host)."""
         router = self.routers.get(router_name)
         if router is not None:
             nas = getattr(router, "radius_nas", None)
@@ -149,6 +152,7 @@ class MPAGR:
         return None
 
     def _job_coa(self, payload):
+        """Wykonuje zadanie CoA."""
         client = self.resolve_client(payload)
         if client is None:
             raise ValueError("nie znaleziono sesji (cache) dla podanego ip/login")
@@ -174,6 +178,7 @@ class MPAGR:
         return self.executor.execute(action, force=True)
 
     def _job_disconnect(self, payload):
+        """Wykonuje zadanie rozłączenia sesji."""
         client = self.resolve_client(payload)
         if client is None:
             raise ValueError("nie znaleziono sesji (cache) dla podanego ip/login")
@@ -189,15 +194,18 @@ class MPAGR:
 
 
     def _job_poll(self, payload):
+        """Wykonuje jeden cykl odczytu sesji."""
         return self.ppp.poll_once()
 
     def _job_refresh(self, payload):
+        """Odświeża cache sesji z routerów."""
         only = payload.get("routers")
         actual, failed = self.routers.collect(ClientPPPoE, self.ppp.ip6_network, only=only)
         self.cache.put_many(actual, meta={"failed_routers": failed, "refresh": True})
         return {"status": "ok", "sessions": len(actual), "failed_routers": failed}
 
     def _job_terminate(self, payload):
+        """Wykonuje zadanie terminate przez Diagnostics."""
         return self.diag.terminate(
             payload.get("field", "login"),
             payload.get("match"),
@@ -209,7 +217,7 @@ class MPAGR:
         )
 
     def _job_bulk_terminate(self, payload):
-        """Jeden job dla całej paczki; loginy wykonywane sekwencyjnie."""
+        """Rozłącza kolejno loginy z jednego zadania zbiorczego."""
         logins = [
             str(value).strip()
             for value in (payload.get("logins") or [])
@@ -221,7 +229,7 @@ class MPAGR:
         job_id = str(payload.get("_job_id") or "").strip()
         results = []
 
-        # Startujemy z aktualną wartością zero, bez czytania starego cache.
+        # Postęp zaczyna się od zera, bez odczytu starego cache.
         if job_id:
             self._bulk_progress(
                 job_id,
@@ -272,7 +280,7 @@ class MPAGR:
                 "result": result,
             })
 
-            # Odświeżamy postęp natychmiast po wykonaniu każdej sesji.
+            # Postęp jest zapisywany po każdej sesji.
             if job_id:
                 self._bulk_progress(
                     job_id,
@@ -294,7 +302,7 @@ class MPAGR:
             if str(row.get("status") or "") not in ("ok", "reported")
         ]
 
-        # Jeżeli backend nie zwrócił rows, liczymy błąd na podstawie statusu joba/loginu.
+        # Gdy brak wierszy wyniku, błąd ustala się na podstawie statusu loginu.
         if not rows:
             failed_rows = [
                 item for item in results
@@ -332,7 +340,7 @@ class MPAGR:
     def _bulk_progress(self, job_id, status, total, done,
                        current=None, current_index=0,
                        results=None, ok=None, failed=None):
-        """Trwały, aktualny stan postępu bulk w osobnym hashu Redisa."""
+        """Zapisuje postęp zadania zbiorczego w osobnym hashu Redisa."""
         if not job_id:
             return
 
@@ -375,7 +383,7 @@ class MPAGR:
             )
 
     def diag_refresh(self, router=None):
-        """Synchroniczne odświeżenie cache (dla shell)."""
+        """Synchronicznie odświeża cache na potrzeby shella."""
         only = [router] if router else None
         actual, failed = self.routers.collect(
             ClientPPPoE, self.ppp.ip6_network, only=only, force=True
@@ -388,10 +396,10 @@ class MPAGR:
 
         return {"title": "refresh", "count": len(actual), "kv": [
             {"title": "refresh", "items": [["sesje", len(actual)],
-                                           ["padłe routery", failed or "-"]]}],
+                                           ["routery bez odpowiedzi", failed or "-"]]}],
                 "tables": []}
-    # ------------------------------------------------------------------ status
     def status(self):
+        """Zwraca stan aplikacji i komponentów."""
         return {
             "version": VERSION,
             "pid": os.getpid(),
@@ -414,8 +422,8 @@ class MPAGR:
             "blocked": Mem.blocked(),
         }
 
-    # ------------------------------------------------------------------ API
     def start_api(self):
+        """Uruchamia API w osobnym wątku."""
         import uvicorn
         cfg = self.cfg.get("api", {}) or {}
         app = create_app(self)
@@ -435,15 +443,16 @@ class MPAGR:
                                   f"(web: /ui, docs: /docs)", "API")
         return thread
 
-    # ------------------------------------------------------------------ pętla główna
     def spawn(self, name, target):
+        """Uruchamia i zapamiętuje wątek w tle."""
         thread = threading.Thread(target=target, name=name, daemon=True)
         thread.start()
         self._threads[name] = thread
-        self.logger.display("1v", f"thread {name} started", "MAIN")
+        self.logger.display("1v", f"wątek {name} uruchomiony", "MAIN")
         return thread
 
     def run(self, with_api=None):
+        """Uruchamia wątki i pętlę główną; zwraca kod wyjścia."""
         if not self.acquire_lock():
             return 1
 
@@ -456,7 +465,7 @@ class MPAGR:
         self.gnmi.start()
 
         sleep_time = int(self.cfg.get("sleep_time", 90))
-        self.logger.display("p1", f"main loop start (sleep_time={sleep_time}s)", "MAIN")
+        self.logger.display("p1", f"start pętli głównej (sleep_time={sleep_time}s)", "MAIN")
 
         try:
             while True:
@@ -470,10 +479,10 @@ class MPAGR:
                                os.getpid(), ttl=sleep_time * 4)
 
                 if Mem.blocked():
-                    self.logger.display("e1", "system LOCKED (mem.blocked) - czekam", "MAIN")
+                    self.logger.display("e1", "system LOCKED (mem.blocked), czekam", "MAIN")
                 elif not self._threads["PPPoE_WATCH"].is_alive():
-                    self.logger.display("err", "PPPoE_WATCH nie żyje - restart", "MAIN")
-                    self.ppp = self.ppp  # zachowaj referencje
+                    self.logger.display("err", "wątek PPPoE_WATCH nie działa, ponowne uruchomienie", "MAIN")
+                    self.ppp = self.ppp
                     self.spawn("PPPoE_WATCH", self.ppp.pppoe_watch)
 
                 self.logger.display("p1", f"status: sessions={self.cache.count()} "
@@ -488,6 +497,7 @@ class MPAGR:
         return 0
 
     def shutdown(self):
+        """Zatrzymuje wątki i zamyka połączenia."""
         try:
             self.gnmi.stop()
         except Exception:
@@ -497,4 +507,4 @@ class MPAGR:
         self.routers.close()
         self.db.close()
         self.release_lock()
-        self.logger.display("p2", "shutdown complete", "MAIN")
+        self.logger.display("p2", "aplikacja zatrzymana", "MAIN")

@@ -1,8 +1,10 @@
 {
-  "_komentarz": "Wzor konfiguracji. Instalator nie nadpisuje istniejacego /etc/mpagr/data/config.json.",
+  "_komentarz": "Przykładowa konfiguracja MPAGR. Skopiuj do /etc/mpagr/data/config.json i dostosuj. Sekrety trzymaj w /etc/mpagr/mpagr.env i odwołuj się do nich przez ${NAZWA}.",
+
   "verbose": true,
   "sleep_time": 90,
   "dry_run": true,
+
   "redis": {
     "host": "127.0.0.1",
     "port": 6379,
@@ -18,6 +20,7 @@
     "loading_wait": 2.0,
     "restart_cmd": "/etc/init.d/redis-server restart"
   },
+
   "log": {
     "dir": "/var/log/mpagr",
     "file": "mpagr.log",
@@ -29,12 +32,11 @@
     "keep_recent": 1000,
     "target_width": 14
   },
+
   "api": {
     "enable": true,
     "host": "127.0.0.1",
     "port": 8088,
-    "ui_port": 8443,
-    "token": null,
     "keys": [
       {
         "id": "monitoring",
@@ -47,6 +49,7 @@
     ],
     "tls": { "enabled": false, "certfile": "", "keyfile": "" }
   },
+
   "auth": {
     "enabled": true,
     "mode": "pam",
@@ -81,10 +84,11 @@
         "password_sha256": "${MPAGR_ADMIN_PASSWORD_SHA256}",
         "role": "admin",
         "team": "ops",
-        "description": "awaryjny admin lokalny"
+        "description": "awaryjne konto lokalne"
       }
     ]
   },
+
   "ssh": {
     "enabled": true,
     "host": "0.0.0.0",
@@ -95,25 +99,30 @@
     "max_sessions": 10,
     "status_bar": true
   },
+
   "shell": {
     "history": "/var/lib/mpagr/shell_history",
     "vi_mode": false,
     "clear": true,
     "width": 0
   },
+
   "router": {
     "AGR34": {
       "type": "huawei",
-      "host": "192.168.100.34",
-      "port": 55222,
+      "host": "192.0.2.34",
+      "port": 22,
       "username": "mpagr",
-      "radius_nas": "172.30.240.1",
       "password": "${MPAGR_AGR34_SSH_PASSWORD}",
       "key_file": null,
-      "timeout": 30,
-      "command_timeout": 300,
+      "radius_nas": "198.51.100.34",
       "group": "default",
       "mode": "enforce",
+      "timeout": 30,
+      "command_timeout": 300,
+      "access_source": "auto",
+      "access_telemetry_max_age": 1500,
+      "cid_workers": 1,
       "terminate": {
         "enter": ["system-view", "aaa"],
         "command": "cut access-user username {username} all",
@@ -121,11 +130,63 @@
       }
     }
   },
-  "accel": {
+
+  "gnmi": {
     "enabled": true,
+    "binary": "/usr/local/bin/gnmic",
+    "username": "mpagr",
+    "password": "${MPAGR_GNMI_PASSWORD}",
+    "password_via_env": true,
+    "encoding": "json",
+    "tls": { "enabled": false, "skip_verify": true },
+    "mode": "columns",
+    "sample_interval": "600s",
+    "columns_qos": true,
+    "columns_flow": true,
+    "columns": [
+      "access-user-basic-info/access-user-name",
+      "access-user-basic-info/access-ipaddress",
+      "access-user-basic-info/ipv6lla-addr-prefix",
+      "access-user-basic-info/ipv6-pd-addr-prefix",
+      "access-interface",
+      "access-user-basic-info/access-mac-address",
+      "access-user-basic-info/access-type",
+      "access-user-basic-info/domain-name",
+      "access-user-basic-info/usr-grp-name",
+      "access-user-basic-info/nat-ipaddr",
+      "access-user-basic-info/nat-start-port",
+      "access-user-basic-info/nat-end-port",
+      "access-user-basic-info/gate-way-addr",
+      "access-user-basic-info/used-flag",
+      "access-user-aaa-info/acct-session-id",
+      "access-user-aaa-info/acc-onlinetime",
+      "access-user-aaa-info/acc-starttime",
+      "access-user-aaa-info/acct-state",
+      "access-user-aaa-info/clng-sta-id",
+      "access-user-aaa-info/tim-limt",
+      "access-user-aaa-info/tim-remain",
+      "access-user-aaa-info/ipv4-mtu",
+      "access-user-aaa-info/mru",
+      "access-user-aaa-info/dns-addr",
+      "access-user-aaa-info/rds-template-name",
+      "access-user-aaa-info/ip4-acct-up-flw",
+      "access-user-aaa-info/ip4-acct-dn-flw",
+      "access-user-aaa-info/ip6-acct-up-flw",
+      "access-user-aaa-info/ip6-acct-dn-flw"
+    ],
+    "columns_timeout": "120s",
+    "subprocess_timeout": 240,
+    "preflight_timeout": 20,
+    "routers": {
+      "AGR34": { "host": "192.0.2.34", "port": 57400 }
+    }
+  },
+
+  "accel": {
+    "enabled": false,
+    "host_template": "203.0.113.%s",
     "port": 55200,
     "ports": [55200, 2001],
-    "host_template": "172.31.8.%s",
     "username": null,
     "password": null,
     "timeout": 10,
@@ -135,29 +196,28 @@
     "terminate_prefer": "ifname",
     "max_batch": 5000,
     "groups": {
-      "knu": [30, 31, 32, 33, 35],
-      "opo": [50, 51, 52, 53]
+      "knu": [30, 31],
+      "opo": [50, 51]
     },
     "overrides": {
       "agr30": { "mode": "enforce" }
     }
   },
+
   "pppoe": {
-    "source": "router",
     "watch_interval": 100,
     "min_uptime": 300,
     "coa_min_uptime": 0,
     "action_cooldown": 600,
     "orphan_policy": "report",
     "cache_raw": true,
-    "compare_debug": false,
-    "debug_ident": "testtest@multiplay.pl",
     "raw_exclude": ["User password", "User account ID"],
     "reconnect_on": ["pppoe_ip6", "pppoe_ip6_dp", "username"],
     "sources": ["isas", "mms", "wwnet", "test", "deny"],
     "missing_guard": { "enabled": true, "max_actions": 25, "max_ratio": 0.3 },
     "queues": { "max_per_loop": 100 },
-    "history": { "enabled": true, "days": 30,  "backend": "sql", "max_samples": 30000, "heartbeat": 60 },
+    "disconnect": { "method": "auto" },
+    "history": { "enabled": true, "max_samples": 30000 },
     "diagnostics": {
       "nat444_days": 7,
       "timeline_days": 7,
@@ -166,18 +226,27 @@
       "max_targets": 25,
       "action_limit": 100,
       "offline_log": "debug"
-    },
-    "disconnect": { "method": "auto" }
+    }
   },
+
+  "history_db": {
+    "enabled": true,
+    "database": "agry",
+    "table": "session_history",
+    "flush_seconds": 60,
+    "retention_days": 30,
+    "prune_every": 3600
+  },
+
   "radius": {
     "secret": "${MPAGR_RADIUS_SECRET}",
     "dictionary": "data/dictionary",
+    "coaport": 3799,
     "timeout": 10,
     "retries": 1,
-    "history_days": 30,
     "active_session_days": 30,
+    "radacct_days": 60,
     "session_cache_ttl": 120,
-    "allow_without_session_id": true,
     "nas_fallback": true,
     "coa_attributes": {
       "down": "Huawei-Output-Average-Rate",
@@ -185,64 +254,75 @@
       "unit": "Huawei-AVpair"
     }
   },
+
   "nat444": { "default_days": 7, "max_rows": 500 },
+
   "safety": { "allow_router_cut": false },
-  "tacacs": { "enabled": false },
+
+  "metrics": {
+    "enabled": true,
+    "open": true,
+    "prefix": "mpagr",
+    "per_login": true,
+    "include_ip": false,
+    "include_kind": true,
+    "include_counters": true
+  },
+
   "mysql": {
-    "agry": { "driver": "mysql", "host": "172.31.8.110", "port": 3306, "user": "agry",
-              "password": "${MPAGR_AGR_DB_PASSWORD}", "database": "agry",
-              "collation": "utf8mb4_unicode_ci", "charset": "utf8mb4", "connect_timeout": 10 },
-    "ipam": { "driver": "mysql", "host": "172.31.8.110", "port": 3306, "user": "ipam",
-              "password": "${MPAGR_IPAM_DB_PASSWORD}", "database": "ipam_new", "connect_timeout": 10 },
-    "radius": { "driver": "mysql", "host": "172.31.8.110", "port": 3306, "user": "radius",
-                "password": "${MPAGR_RADIUS_DB_PASSWORD}", "database": "radius", "connect_timeout": 10 },
-    "mms": { "driver": "mysql", "host": "192.168.100.216", "port": 3306, "user": "das_agry",
-             "password": "${MPAGR_MMS_DB_PASSWORD}", "database": "mms",
-             "collation": "utf8mb4_general_ci", "connect_timeout": 10 }
+    "agry": {
+      "driver": "mysql", "host": "192.0.2.10", "port": 3306,
+      "user": "agry", "password": "${MPAGR_AGR_DB_PASSWORD}",
+      "database": "agry", "collation": "utf8mb4_unicode_ci",
+      "charset": "utf8mb4", "connect_timeout": 10
+    },
+    "ipam": {
+      "driver": "mysql", "host": "192.0.2.10", "port": 3306,
+      "user": "ipam", "password": "${MPAGR_IPAM_DB_PASSWORD}",
+      "database": "ipam_new", "connect_timeout": 10
+    },
+    "radius": {
+      "driver": "mysql", "host": "192.0.2.10", "port": 3306,
+      "user": "radius", "password": "${MPAGR_RADIUS_DB_PASSWORD}",
+      "database": "radius", "connect_timeout": 10
+    },
+    "mms": {
+      "driver": "mysql", "host": "192.0.2.20", "port": 3306,
+      "user": "das_agry", "password": "${MPAGR_MMS_DB_PASSWORD}",
+      "database": "mms", "collation": "utf8mb4_general_ci",
+      "connect_timeout": 10
+    }
   },
+
   "pgsql": {
-    "isas": { "driver": "pgsql",
-              "dsn": "user=isas password=${MPAGR_ISAS_DB_PASSWORD} dbname=isas host=192.168.100.159 connect_timeout=10",
-              "connect_timeout": 10 }
+    "isas": {
+      "driver": "pgsql",
+      "dsn": "user=isas password=${MPAGR_ISAS_DB_PASSWORD} dbname=isas host=192.0.2.30 connect_timeout=10",
+      "connect_timeout": 10
+    }
   },
+
   "grafana": {
+    "enabled": false,
     "public_path": "/grafana",
-    "upstream": "https://192.168.100.125:3000",
+    "upstream": "https://grafana.example.net:3000",
     "upstream_subpath": "/grafana",
     "tls_verify": false,
     "ca_file": null,
     "timeout": 15,
     "auth": { "mode": "none" },
-    "enabled": true,
-
-    "url": "https://192.168.100.125:3000",
-    "api_key": "KLUCZ_API",
+    "url": "https://grafana.example.net:3000",
+    "api_key": "${MPAGR_GRAFANA_API_KEY}",
     "org_id": 1,
     "dashboard_uid": "mpagr-pppoe",
-    "dashboard_slug": "mpagr-e28094-pppoe-per-login",
-    "datasource_uid": "fg330pfcpgt1cb",
-    "ranges": [
-      "1h",
-      "6h",
-      "12h",
-      "1d",
-      "2d",
-      "7d"
-    ],
+    "dashboard_slug": "mpagr-pppoe-per-login",
+    "datasource_uid": "UID_ZRODLA_DANYCH",
     "default_range": "1d",
     "refresh": "30s",
+    "ranges": ["1h", "6h", "12h", "1d", "2d", "7d"],
     "panels": [
-      {
-        "id": "1",
-        "title": "download",
-        "width": 460,
-        "height": 210
-      },
-      {
-        "id": "2",
-        "title": "upload",
-        "width": 460,
-        "height": 210
-      }
+      { "id": "1", "title": "download", "width": 460, "height": 210 },
+      { "id": "2", "title": "upload", "width": 460, "height": 210 }
     ]
+  }
 }

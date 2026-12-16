@@ -1,22 +1,21 @@
 """Uwierzytelnianie i autoryzacja MPAGR.
 
 Tryby (auth.mode):
-  "pam"     (DOMYSLNIE) - konta systemowe Linux (PAM) -> local_users
-  "chain"               - PAM -> local_users -> TACACS+
-  "local"               - tylko auth.local_users
-  "tacacs"              - TACACS+ -> local_users
+  "pam"     (domyślny)  konta systemowe Linux (PAM), potem local_users
+  "chain"               PAM, local_users, TACACS+
+  "local"               tylko auth.local_users
+  "tacacs"              TACACS+, potem local_users
 
-PAM (v17):
-  * conversation alokuje odpowiedzi przez libc.malloc() - libpam robi na nich
-    free(); alokacja pamiecia Pythona konczyla sie "free(): invalid pointer"
-    i procesem ubicznym przez SIGABRT (exit 134)
-  * kazdy wyjatek w callbacku -> PAM_CONV_ERR (nigdy PAM_SUCCESS)
-  * domyslnie weryfikacja w SUBPROCESIE (auth.pam.isolated=true): nawet jesli
-    modul PAM zawiedzie pamiec, ginie tylko helper, nie MPAGR
-  * --pam-test pokazuje wynik per usluga (mpagr / login / common-auth)
+PAM:
+  * odpowiedzi w dialogu PAM są alokowane przez libc.malloc(), ponieważ libpam
+    zwalnia je przez free()
+  * każdy wyjątek w callbacku daje PAM_CONV_ERR
+  * domyślnie weryfikacja działa w podprocesie (auth.pam.isolated=true), więc
+    awaria modułu PAM kończy tylko proces pomocniczy
+  * --pam-test pokazuje wynik dla każdej usługi (mpagr, login, common-auth)
 
-TACACS+ (opcjonalny): dialog na jednym polaczeniu, odpowiedzi walidowane po
-tresci (tac_plus wysyla AUTHEN jako type=1), sanityzacja pol.
+TACACS+ (opcjonalny): dialog na jednym połączeniu, odpowiedzi sprawdzane po
+treści (tac_plus wysyła AUTHEN jako type=1), pola są czyszczone.
 
 CLI:
   python3 -m application.auth --hash HASLO
@@ -43,7 +42,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-# ---------------------------------------------------------------- TACACS+ stale
+# Stałe TACACS+
 TAC_PLUS_MAJOR = 0xC
 TAC_PLUS_VERSION = (TAC_PLUS_MAJOR << 4) | 0x0
 TAC_PLUS_AUTHEN, TAC_PLUS_AUTHOR, TAC_PLUS_ACCT = 0x01, 0x02, 0x03
@@ -64,7 +63,7 @@ REPLY_NAMES = {1: "AUTHEN", 2: "AUTHEN_REPLY", 3: "AUTHOR/ACCT", 4: "AUTHOR_REPL
 STATUS_NAMES = {1: "PASS", 2: "FAIL", 3: "GETDATA", 4: "GETUSER", 5: "GETPASS",
                 6: "RESTART", 7: "ERROR", 0x21: "FOLLOW"}
 
-# ---------------------------------------------------------------- PAM stale
+# Stałe PAM
 PAM_SUCCESS = 0
 PAM_OPEN_ERR = 1
 PAM_SYMBOL_ERR = 2
@@ -94,15 +93,15 @@ PAM_TEXT_INFO = 4
 
 PAM_NAMES = {
     PAM_SUCCESS: "SUCCESS",
-    PAM_OPEN_ERR: "OPEN_ERR (brak /etc/pam.d/<usluga>)",
+    PAM_OPEN_ERR: "OPEN_ERR (brak /etc/pam.d/<usługa>)",
     PAM_SYMBOL_ERR: "SYMBOL_ERR",
     PAM_SERVICE_ERR: "SERVICE_ERR",
     PAM_SYSTEM_ERR: "SYSTEM_ERR",
     PAM_BUF_ERR: "BUF_ERR",
     PAM_PERM_DENIED: "PERM_DENIED",
-    PAM_AUTH_ERR: "AUTH_ERR (zle haslo)",
+    PAM_AUTH_ERR: "AUTH_ERR (złe hasło)",
     PAM_CRED_INSUFFICIENT: "CRED_INSUFFICIENT",
-    PAM_AUTHINFO_UNAVAIL: "AUTHINFO_UNAVAIL (brak dostepu do /etc/shadow?)",
+    PAM_AUTHINFO_UNAVAIL: "AUTHINFO_UNAVAIL (brak dostępu do /etc/shadow?)",
     PAM_USER_UNKNOWN: "USER_UNKNOWN (brak konta w systemie)",
     PAM_MAXTRIES: "MAXTRIES",
     PAM_NEW_AUTHTOK_REQD: "NEW_AUTHTOK_REQD",
@@ -112,7 +111,7 @@ PAM_NAMES = {
     PAM_CRED_EXPIRED: "CRED_EXPIRED",
     PAM_CRED_ERR: "CRED_ERR",
     PAM_NO_MODULE_DATA: "NO_MODULE_DATA",
-    PAM_CONV_ERR: "CONV_ERR (blad dialogu)",
+    PAM_CONV_ERR: "CONV_ERR (błąd dialogu)",
     PAM_AUTHTOK_ERR: "AUTHTOK_ERR",
 }
 
@@ -124,9 +123,9 @@ ROLE_SCOPES = {
 }
 
 
-# ---------------------------------------------------------------- principal
 @dataclass
 class Principal:
+    """Uwierzytelniony użytkownik lub klucz API wraz z uprawnieniami."""
     name: str
     method: str = "local"           # pam | local | tacacs | api-key | session | disabled
     role: str = "readonly"
@@ -138,48 +137,55 @@ class Principal:
     login_time: float = field(default_factory=time.time)
 
     def allows(self, action: str) -> bool:
+        """Sprawdza, czy wolno wykonać akcję."""
         if self.role == "admin":
             return True
         return action in set(self.scopes or ROLE_SCOPES.get(self.role, ("read",)))
 
     def to_dict(self):
+        """Zwraca dane w postaci słownika."""
         return {"name": self.name, "method": self.method, "role": self.role,
                 "team": self.team, "scopes": list(self.scopes or ()),
                 "description": self.description, "key_id": self.key_id,
                 "groups": list(self.groups or ())}
 
     def label(self):
+        """Zwraca nazwę z zespołem (name@team)."""
         return self.name + (("@" + self.team) if self.team and self.team != "default" else "")
 
 
-# ---------------------------------------------------------------- pomoc
 class TacacsError(Exception):
+    """Błąd komunikacji TACACS+."""
     def __init__(self, message, header=None, body=None):
+        """Zapamiętuje komunikat oraz nagłówek i treść pakietu."""
         super().__init__(message)
         self.header = header
         self.body = body
 
     def hexdump(self):
+        """Zwraca nagłówek i początek treści pakietu szesnastkowo."""
         parts = []
         if self.header:
-            parts.append("naglowek=%s" % binascii.hexlify(self.header).decode())
+            parts.append("nagłówek=%s" % binascii.hexlify(self.header).decode())
         if self.body:
             parts.append("body[0:32]=%s" % binascii.hexlify(self.body[:32]).decode())
         return " ".join(parts)
 
 
 def sanitize(value, limit=254, default=""):
-    """Tylko ASCII 32..126 - chroni pola TACACS+ przed smieciami binarnymi."""
+    """Zostawia tylko znaki ASCII 32..126, co chroni pola TACACS+ przed danymi binarnymi."""
     text = "" if value is None else str(value)
     text = "".join(ch for ch in text if 32 <= ord(ch) < 127).strip()
     return text[:limit] if text else default
 
 
 def sha256_hex(value):
+    """Zwraca SHA-256 napisu szesnastkowo."""
     return hashlib.sha256(str(value).encode()).hexdigest()
 
 
 def tacacs_pad(session_id, key, version, seq_no, length):
+    """Buduje strumień MD5 do szyfrowania TACACS+."""
     prev = hashlib.md5(struct.pack("!I", session_id) + key
                        + bytes([version, seq_no])).digest()
     pad = b""
@@ -190,18 +196,18 @@ def tacacs_pad(session_id, key, version, seq_no, length):
 
 
 def tacacs_xor(body, session_id, key, version, seq_no):
+    """Szyfruje lub odszyfrowuje treść pakietu TACACS+."""
     if not body or not key:
         return body
     pad = tacacs_pad(session_id, key, version, seq_no, len(body))
     return bytes(a ^ b for a, b in zip(body, pad))
 
 
-# ---------------------------------------------------------------- libc (malloc)
 _LIBC = None
 
 
 def libc():
-    """libc z malloc/free - TYLKO tak wolno alokowac pam_response (libpam zwalnia)."""
+    """Zwraca libc z malloc/free; pam_response musi być alokowane przez malloc, bo zwalnia je libpam."""
     global _LIBC
     if _LIBC is not None:
         return _LIBC
@@ -222,15 +228,16 @@ def libc():
         lib.memmove.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
         _LIBC = lib
         return _LIBC
-    raise RuntimeError("libc z malloc() niedostepna")
+    raise RuntimeError("libc z malloc() niedostępna")
 
 
-# ---------------------------------------------------------------- PAM (ctypes)
 class _PamMessage(ctypes.Structure):
+    """Struktura pam_message."""
     _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
 
 
 class _PamResponse(ctypes.Structure):
+    """Struktura pam_response."""
     _fields_ = [("resp", ctypes.c_void_p), ("resp_retcode", ctypes.c_int)]
 
 
@@ -241,17 +248,18 @@ _PAM_CONV = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int,
 
 
 class _PamConv(ctypes.Structure):
+    """Struktura pam_conv."""
     _fields_ = [("conv", _PAM_CONV), ("appdata_ptr", ctypes.c_void_p)]
 
 
 class PamAuthenticator:
-    """Weryfikacja konta systemowego Linux przez libpam (ctypes).
+    """Sprawdza konto systemowe przez libpam (ctypes).
 
-    isolated=True (domyslnie): weryfikacja w subprocesie - awaria modulu PAM
-    nie zabija procesu MPAGR.
+    Przy isolated=True (domyślnie) weryfikacja działa w podprocesie.
     """
 
     def __init__(self, cfg=None, logger=None):
+        """Odczytuje ustawienia i ładuje libpam."""
         cfg = cfg or {}
         self.cfg = cfg
         self.logger = logger
@@ -276,8 +284,8 @@ class PamAuthenticator:
                 self._lib = None
         self.available = self._lib is not None
 
-    # ---------------------------------------------- ladowanie libpam
     def _load(self):
+        """Ładuje libpam i deklaruje typy funkcji."""
         candidates = []
         found = ctypes.util.find_library("pam")
         if found:
@@ -309,6 +317,7 @@ class PamAuthenticator:
         return None
 
     def _strerror(self, handle, code):
+        """Zwraca opis kodu błędu PAM."""
         try:
             text = self._lib.pam_strerror(handle, code) if self._lib else None
             if text:
@@ -317,11 +326,11 @@ class PamAuthenticator:
             pass
         return PAM_NAMES.get(code, "kod %d" % code)
 
-    # ---------------------------------------------- conversation (malloc!)
     def _build_conversation(self, user, password):
-        """Callback PAM. Odpowiedzi MUSZA byc z malloc - libpam je zwalnia."""
+        """Buduje callback PAM; odpowiedzi alokuje przez malloc."""
 
         def conversation(num_msg, msg_array, resp_array, appdata):
+            """Odpowiada na pytania PAM loginem i hasłem."""
             try:
                 if not msg_array or not resp_array or num_msg <= 0:
                     return PAM_CONV_ERR
@@ -342,7 +351,7 @@ class PamAuthenticator:
                         value = password
                     elif style == PAM_PROMPT_ECHO_ON:
                         value = user
-                    else:                     # TEXT_INFO / ERROR_MSG -> resp = NULL
+                    else:                     # TEXT_INFO i ERROR_MSG zostają z resp = NULL
                         continue
                     data = ("" if value is None else str(value)).encode("utf-8", "replace")
                     buffer = self._libc.malloc(len(data) + 1)
@@ -362,16 +371,17 @@ class PamAuthenticator:
         return _PAM_CONV(conversation)
 
     def _free_responses(self, responses, upto):
+        """Zwalnia zaalokowane odpowiedzi."""
         for index in range(upto):
             pointer = responses[index].resp
             if pointer:
                 self._libc.free(pointer)
                 responses[index].resp = None
 
-    # ---------------------------------------------- jedna proba uslugi (in-process)
     def _pam_check(self, user, password, service):
+        """Sprawdza hasło w jednej usłudze PAM w bieżącym procesie."""
         if self._lib is None or self._libc is None:
-            return PAM_SYSTEM_ERR, "libpam/libc niedostepne"
+            return PAM_SYSTEM_ERR, "libpam/libc niedostępne"
 
         callback = self._build_conversation(user, password)
         conv = _PamConv(callback, None)
@@ -394,8 +404,8 @@ class PamAuthenticator:
             except Exception:
                 pass
 
-    # ---------------------------------------------- jedna proba uslugi (subproces)
     def _pam_check_isolated(self, user, password, service):
+        """Sprawdza hasło w jednej usłudze PAM w podprocesie."""
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         command = [sys.executable, "-m", "application.auth", "--pam-verify", user,
                    "--service", str(service)]
@@ -427,20 +437,20 @@ class PamAuthenticator:
         return int(payload.get("code", PAM_SYSTEM_ERR)), str(payload.get("detail", ""))
 
     def _check(self, user, password, service):
+        """Wybiera tryb weryfikacji według isolated."""
         if self.isolated:
             return self._pam_check_isolated(user, password, service)
         return self._pam_check(user, password, service)
 
-    # ---------------------------------------------- publiczne
     def authenticate(self, user, password, services=None):
-        """(True/False, opis, kod, usluga)."""
+        """Zwraca (sukces, opis, kod, usługa)."""
         user = sanitize(user, 254)
         if not user or password is None:
-            return False, "brak uzytkownika/hasla", PAM_AUTH_ERR, None
+            return False, "brak użytkownika/hasła", PAM_AUTH_ERR, None
         if not self.enabled:
-            return False, "PAM wylaczony w konfiguracji", PAM_SERVICE_ERR, None
+            return False, "PAM wyłączony w konfiguracji", PAM_SERVICE_ERR, None
         if not self.available:
-            return False, "PAM niedostepny: %s" % (self.load_error or "-"), \
+            return False, "PAM niedostępny: %s" % (self.load_error or "-"), \
                 PAM_SYSTEM_ERR, None
 
         errors = []
@@ -453,31 +463,31 @@ class PamAuthenticator:
                 continue
             hint = ""
             if code in (PAM_AUTHINFO_UNAVAIL, PAM_CRED_INSUFFICIENT):
-                hint = (" | brak dostepu do /etc/shadow - uruchom jako root "
-                        "lub dodaj uzytkownika do grupy 'shadow'")
+                hint = (" | brak dostępu do /etc/shadow - uruchom jako root "
+                        "lub dodaj użytkownika do grupy 'shadow'")
             elif code == PAM_USER_UNKNOWN:
                 hint = " | brak konta w systemie (getent passwd %s)" % user
             elif code == PAM_AUTH_ERR:
-                hint = " | zle haslo"
+                hint = " | złe hasło"
             elif code == PAM_MAXTRIES:
-                hint = " | zbyt wiele prob"
+                hint = " | zbyt wiele prób"
             elif code == PAM_CONV_ERR:
-                hint = " | blad dialogu PAM (modul nie obsluguje conversation)"
-            return False, "%s (%s, usluga %s)%s" % (
+                hint = " | błąd dialogu PAM (moduł nie obsługuje conversation)"
+            return False, "%s (%s, usługa %s)%s" % (
                 detail, PAM_NAMES.get(code, code), service, hint), code, service
-        return False, "; ".join(errors) or "zadna usluga PAM nie zadzialala", \
+        return False, "; ".join(errors) or "żadna usługa PAM nie zadziałała", \
             PAM_OPEN_ERR, None
 
     def probe_services(self, user, password):
+        """Zwraca wynik weryfikacji dla każdej usługi."""
         results = []
         for service in self.services:
             code, detail = self._check(user, password, service)
             results.append((service, code, PAM_NAMES.get(code, str(code)), detail))
         return results
 
-# ---------------------------------------------------------------- uzytkownicy Linux
 def linux_groups(user):
-    """Lista grup uzytkownika (nazwy)."""
+    """Zwraca nazwy grup użytkownika."""
     name = sanitize(user, 254)
     if not name:
         return []
@@ -496,13 +506,14 @@ def linux_groups(user):
 
 
 class PamUserDirectory:
-    """Mapuje grupy Linux -> role MPAGR."""
+    """Mapuje grupy Linux na role MPAGR."""
 
     DEFAULT_MAP = {"mpagr-admin": "admin", "mpagr-operator": "operator",
                    "mpagr-noc": "noc", "mpagr-readonly": "readonly",
                    "wheel": "admin", "sudo": "operator", "adm": "operator"}
 
     def __init__(self, cfg=None):
+        """Odczytuje mapę ról i ograniczenia."""
         cfg = cfg or {}
         self.role_map = {str(k): str(v).lower()
                          for k, v in (cfg.get("role_map") or self.DEFAULT_MAP).items()}
@@ -512,9 +523,11 @@ class PamUserDirectory:
         self.require_group = cfg.get("require_group") or None
 
     def groups(self, user):
+        """Zwraca grupy użytkownika."""
         return linux_groups(user)
 
     def role_for(self, user, groups=None):
+        """Zwraca rolę i grupę, z której wynika."""
         groups = groups if groups is not None else self.groups(user)
         for group in groups:
             role = self.role_map.get(group)
@@ -523,8 +536,9 @@ class PamUserDirectory:
         return self.default_role, None
 
     def allowed(self, user, groups=None):
+        """Sprawdza deny_users i require_group."""
         if str(user).lower() in self.deny_users:
-            return False, "uzytkownik na liscie deny_users"
+            return False, "użytkownik na liście deny_users"
         if self.require_group:
             groups = groups if groups is not None else self.groups(user)
             if self.require_group not in groups:
@@ -532,11 +546,12 @@ class PamUserDirectory:
         return True, "ok"
 
 
-# ---------------------------------------------------------------- TACACS+ pakiet
 class TacacsPacket:
+    """Pakiet TACACS+."""
     __slots__ = ("type", "seq", "session", "body", "flags", "version")
 
     def __init__(self, type_, seq, session, body, flags=0, version=TAC_PLUS_VERSION):
+        """Ustawia pola pakietu."""
         self.type = int(type_)
         self.seq = int(seq)
         self.session = int(session)
@@ -545,10 +560,12 @@ class TacacsPacket:
         self.version = int(version)
 
     def header(self):
+        """Zwraca 12-bajtowy nagłówek."""
         return struct.pack("!BBBBII", self.version, self.type, self.seq,
                            self.flags, self.session, len(self.body))
 
     def encode(self, key=b""):
+        """Zwraca pakiet z zaszyfrowaną treścią."""
         body = self.body
         if key and not (self.flags & TAC_PLUS_UNENCRYPTED):
             body = tacacs_xor(body, self.session, key, self.version, self.seq)
@@ -557,8 +574,9 @@ class TacacsPacket:
 
     @classmethod
     def from_header(cls, header, body=b"", key=b"", decrypt=True):
+        """Buduje pakiet z nagłówka i treści."""
         if len(header) < 12:
-            raise TacacsError("naglowek krotszy niz 12 B", header, body)
+            raise TacacsError("nagłówek krótszy niż 12 B", header, body)
         version, type_, seq, flags, session, length = struct.unpack("!BBBBII", header[:12])
         plain = body or b""
         if decrypt and key and not (flags & TAC_PLUS_UNENCRYPTED):
@@ -568,6 +586,7 @@ class TacacsPacket:
 
 @dataclass
 class TacacsServer:
+    """Parametry serwera TACACS+."""
     host: str
     port: int = 49
     key: bytes = b""
@@ -575,11 +594,12 @@ class TacacsServer:
     secondary: bool = False
 
     def label(self):
+        """Zwraca host:port."""
         return "%s:%s" % (self.host, self.port)
 
 
 def _looks_like_reply(request_type, body):
-    """Walidacja PO TRESCI (tac_plus: AUTHEN->1, AUTHOR->2, ACCT->3)."""
+    """Sprawdza po treści, czy to odpowiedź na dany typ żądania (tac_plus: AUTHEN 1, AUTHOR 2, ACCT 3)."""
     if not body:
         return False
     if request_type == TAC_PLUS_AUTHEN:
@@ -594,10 +614,11 @@ def _looks_like_reply(request_type, body):
 
 
 class _Conn:
-    """Jedno polaczenie TCP = jeden dialog TACACS+ (wymog tac_plus)."""
+    """Połączenie TCP dla jednego dialogu TACACS+ (wymóg tac_plus)."""
 
     def __init__(self, server, encrypt, version=TAC_PLUS_VERSION, timeout=5.0,
                  source="0.0.0.0", logger=None, debug=False):
+        """Ustawia parametry połączenia."""
         self.server = server
         self.encrypt = bool(encrypt)
         self.version = int(version)
@@ -608,10 +629,12 @@ class _Conn:
         self.sock = None
 
     def _debug(self, text):
+        """Loguje komunikat w trybie debug."""
         if self.logger and self.debug:
             self.logger.display("iv", text, "TACACS")
 
     def open(self):
+        """Nawiązuje połączenie."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(self.timeout)
         try:
@@ -628,6 +651,7 @@ class _Conn:
         return self
 
     def close(self):
+        """Zamyka połączenie."""
         if self.sock is not None:
             try:
                 self.sock.close()
@@ -636,12 +660,15 @@ class _Conn:
             self.sock = None
 
     def __enter__(self):
+        """Otwiera połączenie."""
         return self.open()
 
     def __exit__(self, *exc):
+        """Zamyka połączenie."""
         self.close()
 
     def _recv(self, size):
+        """Odbiera dokładnie size bajtów."""
         chunks, remaining = [], size
         while remaining > 0:
             try:
@@ -651,28 +678,29 @@ class _Conn:
             except OSError as exc:
                 raise TacacsError("%s: %s" % (self.server.label(), exc))
             if not chunk:
-                raise TacacsError("%s: polaczenie zamkniete" % self.server.label())
+                raise TacacsError("%s: połączenie zamknięte" % self.server.label())
             chunks.append(chunk)
             remaining -= len(chunk)
         return b"".join(chunks)
 
     def exchange(self, type_, seq, session, body, expected, lenient=True):
+        """Wysyła pakiet i zwraca sprawdzoną odpowiedź."""
         flags = 0 if self.encrypt else TAC_PLUS_UNENCRYPTED
         request = TacacsPacket(type_, seq, session, body, flags, self.version)
         raw_request = request.encode(self.server.key)
-        self._debug("-> %s typ=%d seq=%d len=%d naglowek=%s body=%s"
+        self._debug("-> %s typ=%d seq=%d len=%d nagłówek=%s body=%s"
                     % (self.server.label(), type_, seq, len(body),
                        binascii.hexlify(raw_request[:12]).decode(),
                        binascii.hexlify(body[:48]).decode()))
         try:
             self.sock.sendall(raw_request)
         except OSError as exc:
-            raise TacacsError("%s: wysylka: %s" % (self.server.label(), exc))
+            raise TacacsError("%s: wysyłanie: %s" % (self.server.label(), exc))
 
         header = self._recv(12)
         version, rtype, rseq, rflags, rsession, length = struct.unpack("!BBBBII", header)
         raw = self._recv(length) if length else b""
-        self._debug("<- %s typ=%d seq=%d len=%d naglowek=%s body=%s"
+        self._debug("<- %s typ=%d seq=%d len=%d nagłówek=%s body=%s"
                     % (self.server.label(), rtype, rseq, length,
                        binascii.hexlify(header).decode(),
                        binascii.hexlify(raw[:48]).decode()))
@@ -684,11 +712,11 @@ class _Conn:
         plain = reply.body
         if rseq != seq + 1:
             raise TacacsError("%s: seq_no %d, oczekiwano %d (dialog na jednym "
-                              "polaczeniu)" % (self.server.label(), rseq, seq + 1),
+                              "połączeniu)" % (self.server.label(), rseq, seq + 1),
                               header, raw)
         if rtype != expected:
             if lenient and _looks_like_reply(type_, plain):
-                self._debug("%s: typ %d zamiast %d - akceptuje po tresci"
+                self._debug("%s: typ %d zamiast %d - akceptuję na podstawie treści"
                             % (self.server.label(), rtype, expected))
                 reply.type = expected
             else:
@@ -699,12 +727,13 @@ class _Conn:
         return reply
 
 class TacacsClient:
-    """TACACS+ (opcjonalny): PAP/ASCII, dialog na jednym polaczeniu."""
+    """Klient TACACS+ (PAP/ASCII)."""
 
     def __init__(self, servers, logger=None, encrypt=True, timeout=5.0,
                  source="0.0.0.0", service="shell", authen_type=None,
                  lenient_type=True, allow_unencrypted=True, version=TAC_PLUS_VERSION,
                  debug=False, port="shell"):
+        """Ustawia serwery i parametry protokołu."""
         self.servers = [s for s in (servers or []) if s]
         self.logger = logger
         self.encrypt = bool(encrypt)
@@ -719,19 +748,23 @@ class TacacsClient:
         self.port = port
 
     def _log(self, level, text):
+        """Zapisuje komunikat w logu."""
         if self.logger:
             self.logger.display(level, text, "TACACS")
 
     @staticmethod
     def _session_id():
+        """Losuje identyfikator sesji."""
         return struct.unpack("!I", os.urandom(4))[0]
 
     def _encrypt_modes(self):
+        """Zwraca kolejność trybów szyfrowania do sprawdzenia."""
         if not self.encrypt:
             return [False]
         return [True, False] if self.allow_unencrypted else [True]
 
     def _with_server(self, func, encrypt):
+        """Wykonuje dialog na pierwszym działającym serwerze."""
         errors = []
         for server in self.servers:
             conn = _Conn(server, encrypt, self.version, server.timeout or self.timeout,
@@ -747,10 +780,11 @@ class TacacsClient:
                 self._log("e3", detail)
             finally:
                 conn.close()
-        raise TacacsError("; ".join(errors) or "brak serwerow TACACS")
+        raise TacacsError("; ".join(errors) or "brak serwerów TACACS")
 
     @staticmethod
     def _authen_start(user, port, rem_addr, authen_type, data=b""):
+        """Buduje treść AUTHEN START."""
         user_b, port_b, addr_b = user.encode(), port.encode(), rem_addr.encode()
         return (struct.pack("!BBBBBBBB", AUTHEN_ACTION_LOGIN, 0x01, authen_type,
                             AUTHEN_SERVICE_LOGIN, len(user_b), len(port_b),
@@ -759,13 +793,15 @@ class TacacsClient:
 
     @staticmethod
     def _authen_continue(data):
+        """Buduje treść AUTHEN CONTINUE."""
         data = data or b""
         return struct.pack("!HHB", 0, len(data), 0) + data
 
     @staticmethod
     def _parse_authen_reply(body):
+        """Zwraca status, komunikat i dane z AUTHEN REPLY."""
         if len(body) < 6:
-            raise TacacsError("odpowiedz AUTHEN krotsza niz 6 B", None, body)
+            raise TacacsError("odpowiedź AUTHEN krótsza niż 6 B", None, body)
         status, _flags, msg_len, data_len = struct.unpack("!BBHH", body[:6])
         msg = body[6:6 + msg_len].decode(errors="replace")
         data = body[6 + msg_len:6 + msg_len + data_len].decode(errors="replace")
@@ -773,6 +809,7 @@ class TacacsClient:
 
     def authenticate(self, user, password, port=None, rem_addr="0.0.0.0",
                      authen_type=None):
+        """Uwierzytelnia użytkownika, próbując kolejnych trybów."""
         user = sanitize(user, 254, "unknown")
         password = "" if password is None else str(password)
         port = sanitize(port or self.port, 254, "shell")
@@ -790,9 +827,11 @@ class TacacsClient:
         raise TacacsError("; ".join(errors[-3:]) or "authentication: brak odpowiedzi")
 
     def _dialogue(self, user, password, port, rem_addr, kind, encrypt):
+        """Prowadzi jeden dialog uwierzytelniania."""
         pap = kind == "pap"
 
         def run(server, conn):
+            """Wymienia pakiety na otwartym połączeniu."""
             session = self._session_id()
             body = self._authen_start(user, port, rem_addr,
                                       AUTHEN_TYPE_PAP if pap else AUTHEN_TYPE_ASCII,
@@ -818,12 +857,14 @@ class TacacsClient:
         return self._with_server(run, encrypt)
 
     def authorize(self, user, args=(), port=None, rem_addr="0.0.0.0"):
+        """Sprawdza autoryzację użytkownika."""
         user = sanitize(user, 254, "unknown")
         port = sanitize(port or self.port, 254, "shell")
         rem_addr = sanitize(rem_addr, 254, "0.0.0.0")
         arg_list = [sanitize(a, 254) for a in (args or ()) if str(a).strip()]
 
         def run(server, conn):
+            """Wysyła żądanie autoryzacji."""
             session = self._session_id()
             arg_lens = bytes(len(a.encode()) for a in arg_list[:255])
             body = (struct.pack("!BBBBBBBB", 0x01, 0x01, AUTHEN_TYPE_PAP,
@@ -840,12 +881,14 @@ class TacacsClient:
         return self._with_server(run, self._encrypt_modes()[0])
 
     def account(self, user, flags, args=(), port=None, rem_addr="0.0.0.0"):
+        """Wysyła rekord accounting; zwraca False przy błędzie."""
         user = sanitize(user, 254, "unknown")
         port = sanitize(port or self.port, 254, "shell")
         rem_addr = sanitize(rem_addr, 254, "0.0.0.0")
         arg_list = [sanitize(a, 254) for a in (args or ()) if str(a).strip()]
 
         def run(server, conn):
+            """Wysyła żądanie accounting."""
             session = self._session_id()
             arg_lens = bytes(len(a.encode()) for a in arg_list[:255])
             body = (struct.pack("!BBBBBBBBB", int(flags), 0x01, 0x01, AUTHEN_TYPE_PAP,
@@ -865,18 +908,21 @@ class TacacsClient:
             return False
 
 
-# ---------------------------------------------------------------- sesje web
 class SessionManager:
+    """Tworzy i weryfikuje podpisane tokeny sesji web."""
     def __init__(self, secret, ttl=43200, cookie="mpagr_sid", secure=False):
+        """Ustawia sekret, czas życia i cookie."""
         self.secret = str(secret or "zmien-mnie").encode()
         self.ttl = int(ttl)
         self.cookie = cookie
         self.secure = bool(secure)
 
     def _sign(self, payload):
+        """Zwraca podpis HMAC-SHA256."""
         return hmac.new(self.secret, payload, hashlib.sha256).hexdigest()
 
     def create(self, principal):
+        """Tworzy token dla użytkownika."""
         data = principal.to_dict()
         data.update({"exp": time.time() + self.ttl})
         payload = base64.urlsafe_b64encode(
@@ -884,6 +930,7 @@ class SessionManager:
         return "%s.%s" % (payload, self._sign(payload.encode()))
 
     def verify(self, token):
+        """Zwraca użytkownika z tokenu albo None."""
         if not token or "." not in token:
             return None
         payload, signature = token.rsplit(".", 1)
@@ -902,9 +949,10 @@ class SessionManager:
                          groups=tuple(data.get("groups") or ()))
 
 
-# ---------------------------------------------------------------- fasada
 class AuthManager:
+    """Łączy PAM, konta lokalne, TACACS+, klucze API i sesje."""
     def __init__(self, config, logger=None):
+        """Buduje mechanizmy z konfiguracji."""
         cfg = config or {}
         self.config_path = cfg.get("_path")
         self.logger = logger
@@ -956,13 +1004,13 @@ class AuthManager:
         self.accounting = bool(tac.get("accounting", True))
         self.authorization = bool(tac.get("authorization", False))
 
-    # -------------------------------------------------- log
     def log(self, level, text):
+        """Zapisuje komunikat w logu."""
         if getattr(self, "logger", None) is not None:
             self.logger.display(level, text, "AUTH")
 
-    # -------------------------------------------------- klucze API
     def _key_entry(self, entry):
+        """Uzupełnia wpis klucza o rolę i uprawnienia."""
         entry = dict(entry or {})
         role = str(entry.get("role", "readonly")).lower()
         scopes = entry.get("scopes")
@@ -973,9 +1021,11 @@ class AuthManager:
 
     @staticmethod
     def _hash(value):
+        """Zwraca SHA-256 wartości."""
         return sha256_hex(value)
 
     def identify_api_key(self, key):
+        """Zwraca użytkownika dla klucza API albo None."""
         if not key:
             return None
         for entry in self.keys:
@@ -999,16 +1049,17 @@ class AuthManager:
         return None
 
     def keys_public(self):
+        """Zwraca listę kluczy bez sekretów."""
         return [{"id": e.get("id"), "team": e.get("team"), "role": e["_role"],
                  "scopes": list(e["_scopes"]), "description": e.get("description", ""),
                  "enabled": e.get("enabled", True),
                  "has_key": bool(e.get("key") or e.get("sha256"))} for e in self.keys]
 
-    # -------------------------------------------------- local_users
     def local_user_check(self, user, password):
+        """Zwraca (użytkownik lub None, opis) dla konta z auth.local_users."""
         entry = self.local_users.get(str(user).lower())
         if not entry:
-            return None, "brak uzytkownika '%s' w auth.local_users (sa: %s)" % (
+            return None, "brak użytkownika '%s' w auth.local_users (są: %s)" % (
                 user, ", ".join(sorted(self.local_users)) or "brak")
         if entry.get("enabled") is False:
             return None, "konto '%s' ma enabled=false" % user
@@ -1022,29 +1073,30 @@ class AuthManager:
         computed = self._hash(password)
         if stored:
             if len(stored) != 64:
-                return None, "password_sha256 ma %d znakow (oczekiwano 64 hex)" % len(stored)
+                return None, "password_sha256 ma %d znaków (oczekiwano 64 hex)" % len(stored)
             if hmac.compare_digest(stored, computed):
                 return Principal(name=user, method="local", role=role,
                                  team=entry.get("team", "default"), scopes=scopes,
                                  description=entry.get("description", "lokalny (sha256)")), "ok"
-            return None, ("hash sie nie zgadza (config %s..., z hasla %s...)"
+            return None, ("hash się nie zgadza (config %s..., z hasła %s...)"
                           % (stored[:12], computed[:12]))
         plain = entry.get("password")
         if plain is not None and hmac.compare_digest(str(plain), str(password)):
             return Principal(name=user, method="local", role=role,
                              team=entry.get("team", "default"), scopes=scopes,
                              description=entry.get("description", "lokalny (plain)")), "ok"
-        return None, ("brak password_sha256/password albo inne haslo "
+        return None, ("brak password_sha256/password albo inne hasło "
                       "(hash z podanego: %s)" % computed[:12])
 
     def _local_principal(self, user, password):
+        """Loguje konto lokalne."""
         principal, detail = self.local_user_check(user, password)
         if principal is None:
             self.log("e1", "local '%s': %s" % (user, detail))
         return principal
 
-    # -------------------------------------------------- PAM
     def pam_principal(self, user, password):
+        """Loguje przez PAM."""
         ok, detail, code, service = self.pam.authenticate(user, password)
         if not ok:
             self.log("e1", "PAM '%s': %s" % (user, detail))
@@ -1062,8 +1114,8 @@ class AuthManager:
                          description="PAM (%s)" % (service or "system"),
                          groups=tuple(groups))
 
-    # -------------------------------------------------- TACACS
     def _tacacs_principal(self, user, password, rem_addr, port):
+        """Loguje przez TACACS+."""
         ok, _msg = self.tacacs.authenticate(user, password, port=port, rem_addr=rem_addr)
         if not ok:
             return None
@@ -1078,15 +1130,14 @@ class AuthManager:
         return Principal(name=user, method="tacacs", role=role, team=self.group or "default",
                          scopes=ROLE_SCOPES[role], description="tacacs+")
 
-    # -------------------------------------------------- glowne logowanie
     def authenticate(self, user, password, rem_addr="", port="web"):
-        """Principal albo None. Kolejnosc wg auth.mode (domyslnie PAM -> local)."""
+        """Zwraca użytkownika albo None, sprawdzając metody w kolejności z auth.mode."""
         if not self.enabled:
             return Principal(name=user or "anonymous", method="disabled", role="admin",
-                             scopes=ROLE_SCOPES["admin"], description="auth wylaczone")
+                             scopes=ROLE_SCOPES["admin"], description="auth wyłączone")
         user = sanitize(user, 254)
         if not user or password is None:
-            self.log("e1", "login FAIL: brak uzytkownika/hasla")
+            self.log("e1", "login FAIL: brak użytkownika/hasła")
             return None
 
         chain = {
@@ -1106,7 +1157,7 @@ class AuthManager:
                 if not self.pam.enabled:
                     continue
                 if not self.pam.available:
-                    errors.append("PAM: %s" % (self.pam.load_error or "niedostepny"))
+                    errors.append("PAM: %s" % (self.pam.load_error or "niedostępny"))
                     continue
                 principal = self.pam_principal(user, password)
                 if principal is not None:
@@ -1140,6 +1191,7 @@ class AuthManager:
         return None
 
     def local_principal(self, name=None, role="admin"):
+        """Buduje tożsamość użytkownika konsoli lokalnej."""
         if name is None:
             try:
                 name = getpass.getuser()
@@ -1150,8 +1202,8 @@ class AuthManager:
                          scopes=ROLE_SCOPES.get(role, ("read",)),
                          description="konsola lokalna")
 
-    # -------------------------------------------------- accounting
     def account_command(self, principal, command, args="", status="ok", **kwargs):
+        """Loguje polecenie i wysyła je do TACACS accounting."""
         who = principal.label() if principal else "anon"
         command = sanitize(command, 128, "?")
         arguments = sanitize("" if args is None else args, 512)
@@ -1174,6 +1226,7 @@ class AuthManager:
             return False
 
     def account_login(self, principal, action="start", rem_addr=""):
+        """Wysyła do TACACS accounting rekord logowania."""
         tacacs = getattr(self, "tacacs", None)
         if not (getattr(self, "accounting", False) and tacacs is not None
                 and principal is not None):
@@ -1192,6 +1245,7 @@ class AuthManager:
             return False
 
     def health(self):
+        """Zwraca stan mechanizmów uwierzytelniania."""
         tacacs = getattr(self, "tacacs", None)
         return {"enabled": self.enabled, "mode": self.mode,
                 "config": self.config_path,
@@ -1207,8 +1261,8 @@ class AuthManager:
                 "tacacs_servers": [s.label() for s in (tacacs.servers if tacacs else [])],
                 "api_keys": len([k for k in self.keys if k.get("enabled", True)])}
 
-# ---------------------------------------------------------------- CLI
 def _load_config(path=None):
+    """Wczytuje pierwszy dostępny plik konfiguracyjny."""
     candidates = [path, os.environ.get("MPAGR_CONFIG"), "data/config.json",
                   os.path.join(os.path.dirname(__file__), "..", "data", "config.json")]
     for candidate in candidates:
@@ -1227,6 +1281,7 @@ def _load_config(path=None):
 def _probe(host, key="", port=49, user="", password="", timeout=5.0,
            authen_type=None, version=TAC_PLUS_VERSION, encrypt=None,
            rem_addr="0.0.0.0"):
+    """Sprawdza uwierzytelnianie na podanym serwerze TACACS+."""
     server = TacacsServer(host=host, port=int(port), key=str(key).encode(),
                           timeout=float(timeout))
     use_encrypt = bool(key) if encrypt is None else bool(encrypt)
@@ -1239,13 +1294,14 @@ def _probe(host, key="", port=49, user="", password="", timeout=5.0,
         ok, msg = client.authenticate(user, password, port="probe",
                                       rem_addr=rem_addr, authen_type=kind)
     except TacacsError as exc:
-        print("<= BLAD: %s" % exc)
+        print("<= BŁĄD: %s" % exc)
         return 2
     print("<= %s (%s)" % ("PASS" if ok else "FAIL", (msg or "-").strip()))
     return 0 if ok else 1
 
 
 def _main(argv):
+    """Obsługuje polecenia diagnostyczne z wiersza poleceń."""
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv else 2
@@ -1255,13 +1311,13 @@ def _main(argv):
 
     if command == "--hash":
         if not args:
-            print("uzycie: --hash HASLO")
+            print("użycie: --hash HASLO")
             return 2
         print(sha256_hex(args[0]))
         return 0
 
     if command == "--pam-verify":
-        # wywolywane przez PamAuthenticator w trybie isolated: haslo ze stdin
+        # Wywoływane przez PamAuthenticator w trybie isolated; hasło przychodzi na stdin.
         user = args[0] if args else ""
         service = "mpagr"
         if "--service" in args:
@@ -1283,7 +1339,7 @@ def _main(argv):
 
     if command == "--check-local":
         if len(args) < 2:
-            print("uzycie: --check-local USER HASLO")
+            print("użycie: --check-local USER HASLO")
             return 2
         if auth is None:
             print("brak data/config.json")
@@ -1291,8 +1347,8 @@ def _main(argv):
         print("config :", auth.config_path)
         print("mode   :", auth.mode, "| enabled:", auth.enabled)
         print("users  :", sorted(auth.local_users) or "brak")
-        print("PAM    :", "dostepny" if auth.pam.available else
-              "niedostepny (%s)" % (auth.pam.load_error or "-"),
+        print("PAM    :", "dostępny" if auth.pam.available else
+              "niedostępny (%s)" % (auth.pam.load_error or "-"),
               "| isolated:", auth.pam.isolated)
         principal, detail = auth.local_user_check(args[0], args[1])
         print("local  : %s -> %s" % (detail, principal.role if principal else "BRAK"))
@@ -1302,27 +1358,27 @@ def _main(argv):
 
     if command == "--pam-test":
         if not args:
-            print("uzycie: --pam-test USER")
+            print("użycie: --pam-test USER")
             return 2
         pam = PamAuthenticator((config.get("auth") or {}).get("pam") or {})
         print("libpam :", "ok" if pam.available else (pam.load_error or "brak"))
         print("tryb   :", "subproces (isolated)" if pam.isolated else "in-process")
-        print("uslugi :", ", ".join(pam.services))
+        print("usługi :", ", ".join(pam.services))
         if not pam.available:
             return 2
-        password = getpass.getpass("haslo dla %s: " % args[0])
-        print("\nper usluga:")
+        password = getpass.getpass("hasło dla %s: " % args[0])
+        print("\nper usługa:")
         for service, code, name, detail in pam.probe_services(args[0], password):
             print("  %-14s %-24s %s" % (service, name, detail))
         ok, detail, code, service = pam.authenticate(args[0], password)
         print("\nwynik  :", "PASS" if ok else "FAIL", "|", detail,
-              "| usluga:", service)
+              "| usługa:", service)
         print("grupy  :", linux_groups(args[0]) or "brak")
         return 0 if ok else 1
 
     if command == "--groups":
         if not args:
-            print("uzycie: --groups USER")
+            print("użycie: --groups USER")
             return 2
         directory = PamUserDirectory((config.get("auth") or {}).get("pam") or {})
         groups = directory.groups(args[0])
@@ -1360,7 +1416,7 @@ def _main(argv):
                 continue
             index += 1
         if not opts["host"]:
-            print("uzycie: --probe HOST [--key K] [--user U] [--password P]")
+            print("użycie: --probe HOST [--key K] [--user U] [--password P]")
             return 2
         return _probe(opts["host"], opts["key"], opts["port"], opts["user"],
                       opts["password"], opts["timeout"], opts["authen"],

@@ -1,6 +1,6 @@
 # MPAGR - dokumentacja operacyjna
 
-**Wersja dokumentu:** 1.1  
+**Wersja dokumentu:** 1.2 (2026-12-16)  
 **Dotyczy:** proces `main.py`, API HTTP, konsola web `/ui`, konsola SSH, konsola lokalna  
 **Repozytorium:** `https://git.system.multiplay.pl/di/mpagry`
 
@@ -12,7 +12,8 @@ MPAGR (**M**ulti**P**lay **AGR** manager) pilnuje spójności sesji PPPoE międz
 
 | Warstwa | Źródło danych | Protokół |
 |---|---|---|
-| Routery sprzętowe | Huawei NE8000, `display access-user` | SSH |
+| Routery sprzętowe | Huawei NE8000, `display access-user` (pierwszy odczyt i awaryjnie) | SSH |
+| Routery sprzętowe | Huawei NE8000, tabela `access-table` (kolejne odczyty) | gNMI (`gnmic`) |
 | Soft-routery | accel-ppp, `show sessions` | Telnet/TCP |
 | Stan oczekiwany | bazy ISAS / MMS / radius / wwnet / test / deny | MySQL / PgSQL |
 
@@ -47,15 +48,15 @@ klient SSH ----SSH----> konsola SSH :55200
                 |            |
          +------+------+     |
          |             |     |
-      NE8000        accel    Redis (cache, jobs, historia, log)
-      (SSH)        (TCP)
+      NE8000        accel    Redis (cache, jobs, log)
+    (SSH, gNMI)     (TCP)
          |             |
          +------+------+
                 |
-        MySQL / PgSQL
+        MySQL / PgSQL (stan oczekiwany, historia sesji)
 ```
 
-Jeden proces `main.py run` uruchamia: API razem z `/ui`, serwer SSH (jeśli `ssh.enabled`), wątek `PPPoE_WATCH`, wątek `JOBS` oraz pętlę statusu. Dzięki temu jedno `systemctl restart mpagr` restartuje całość.
+Jeden proces `main.py run` uruchamia: API razem z `/ui`, serwer SSH (jeśli `ssh.enabled`), wątek `PPPoE_WATCH`, wątki gNMI (jeśli `gnmi.enabled`), wątek `JOBS` oraz pętlę statusu. Dzięki temu jedno `systemctl restart mpagr` restartuje całość.
 
 ---
 
@@ -69,7 +70,8 @@ Jeden proces `main.py run` uruchamia: API razem z `/ui`, serwer SSH (jeśli `ssh
 | Dysk | 1 GB | logi rotowane przez aplikację |
 | Redis | 5+ | lokalnie, usługa `redis-server` |
 | PAM | `libpam0g`, `libpam-modules` | logowanie kontami systemowymi |
-| Sieć | SSH do AGR, TCP 55200 do accel | z maszyny MPAGR |
+| gnmic | `/usr/local/bin/gnmic` | wymagany dla telemetrii; instalator go nie instaluje |
+| Sieć | SSH i gNMI (57400) do AGR, TCP 55200 do accel | z maszyny MPAGR |
 
 ### 3.1 Pakiety apt
 
@@ -118,10 +120,10 @@ Klucz publiczny dodaj w GitLabie jako **Deploy Key** z prawem tylko do odczytu d
 
 ```bash
 # diagnostyka
-sudo MPAGR_DEPLOY_KEY=/etc/mpagr/deploy_key ./deploy/install_mpagr.sh --check
+sudo MPAGR_DEPLOY_KEY=/etc/mpagr/deploy_key ./deploy/install_mpagry.sh --check
 
 # instalacja
-sudo MPAGR_DEPLOY_KEY=/etc/mpagr/deploy_key ./deploy/install_mpagr.sh --install
+sudo MPAGR_DEPLOY_KEY=/etc/mpagr/deploy_key ./deploy/install_mpagry.sh --install
 ```
 
 Instalator wykonuje kolejno: pakiety apt, konto i grupa usługi, katalogi, `git clone`, `venv` + `pip install`, startowa konfiguracja (jeśli brak), `/etc/mpagr/mpagr.env` z wygenerowanym sekretem sesji, klucz hosta SSH, `/etc/pam.d/mpagr`, `redis-server`, unit systemd, weryfikacja, start.
@@ -163,7 +165,7 @@ Startowa konfiguracja ma `"dry_run": true` oraz `accel.mode: "monitor"`. Nic nie
 ### 4.5 Aktualizacja
 
 ```bash
-sudo MPAGR_DEPLOY_KEY=/etc/mpagr/deploy_key ./deploy/install_mpagr.sh --upgrade
+sudo MPAGR_DEPLOY_KEY=/etc/mpagr/deploy_key ./deploy/install_mpagry.sh --upgrade
 ```
 
 Aktualizacja robi `git fetch` i `reset --hard`, reinstalację zależności, weryfikację i restart. Konfiguracja oraz plik env nie są ruszane. Jeśli w `/opt/mpagr` są lokalne zmiany, instalator przerwie pracę, żeby ich nie zgubić.
@@ -171,8 +173,8 @@ Aktualizacja robi `git fetch` i `reset --hard`, reinstalację zależności, wery
 ### 4.6 Deinstalacja
 
 ```bash
-sudo ./deploy/install_mpagr.sh --uninstall          # dane zostaja
-sudo ./deploy/install_mpagr.sh --uninstall --purge  # usuwa tez dane i konto
+sudo ./deploy/install_mpagry.sh --uninstall          # dane zostaja
+sudo ./deploy/install_mpagry.sh --uninstall --purge  # usuwa tez dane i konto
 ```
 
 ---
@@ -381,7 +383,123 @@ mpagr> client timeline h3ctest@multiplay.pl --days 30
 
 ---
 
-## 8. Metody rozłączania
+## 8. Źródła danych z routerów
+
+### 8.1 Schemat odczytu NE8000
+
+1. Po starcie procesu sesje są czytane po SSH, interfejs po interfejsie. Równoległe pobranie całej tabeli za bardzo obciąża router.
+2. Po zakończeniu odczytu SSH startuje wątek gNMI i od tej chwili dane pochodzą z telemetrii.
+3. Do czasu pierwszej próbki gNMI używana jest migawka SSH.
+4. Jeśli próbka gNMI wygaśnie (brak udanego odczytu), aplikacja wraca do odczytu SSH (`access_source: "auto"`).
+
+`access_source`: `auto` (opisany wyżej schemat), `telemetry` / `gnmi` (tylko telemetria, bez powrotu do SSH), `ssh` (tylko SSH). Domyślnie wartość `fetch_mode`, czyli `auto`.
+
+Czas próbki:
+
+- `gnmi.sample_interval` to przerwa **po** zakończeniu odczytu. Jeśli odczyt trwa około 450 s, a przerwa wynosi 600 s, pełny cykl trwa około 1050 s.
+- Próbka wygasa po czasie `max(2,5 x sample_interval, access_telemetry_max_age, 120 s)`.
+- `access_telemetry_max_age` ustaw powyżej długości pełnego cyklu (przykład: 1500).
+
+Akcje CoA/Disconnect są wykonywane raz na dany odczyt. Kolejna akcja dla tej samej sesji wymaga nowych danych z routera. Po udanym Disconnect sesja znika z listy.
+
+### 8.2 SSH (NE8000)
+
+```
+display access-user interface <interfejs> verbose nop
+display access-user username <login> verbose nop
+```
+
+Fragment odpowiedzi (dane zanonimizowane):
+
+```
+[~AGR1-H0000000000000000000AAAAAA]display access-user username klient001_AbCd@example.net verbose  nop 
+  -------------------------------------------------------------------
+Basic:
+  User access index             : 21515
+  State                         : Used
+  User name                     : klient001_AbCd@example.net
+  Domain name                   : radius-ppp
+  User backup state             : No
+  RUI user state                : -
+  User access interface         : Virtual-Ethernet0/1/2.100
+  User access PeVlan/CeVlan     : 100/200
+  User access slot              : 0
+  User MAC                      : 0200-0000-0001
+  User IP address               : 10.0.0.66(Radius)
+  User IP netmask               : 255.255.255.255
+  User gateway address          : 203.0.113.1
+  User Primary-DNS              : 203.0.113.53
+  User Secondary-DNS            : 198.51.100.53
+  User IPv6 InterfaceID         : 0000-00FF-FE00-0001
+  User IPv6 linkLocal address   : FE80::0000:00FF:FE00:0001
+  User IPv6 NDRA Prefix         : 2001:DB8:0:1::/64(Radius)
+  User IPv6 PD Prefix           : 2001:DB8:0:2::/64(Radius)
+  IPv6 DUID                     : 00030001020000000001
+  User IPv6 Primary-DNS         : 2001:DB8:FFFF::1
+  User IPv6 Secondary-DNS       : 2001:DB8:FFFF::2
+  User Authen IP Type           : ipv4/ipv6/ipv6-pd
+  User Basic IP Type            : -/-/-
+  IPv6 address assignment protocol : NDRA
+  IPv6 configuration information allocation protocol : DHCPv6
+  IPv6 address assignment mode    : -
+```
+
+### 8.3 gNMI (NE8000)
+
+Tryb `columns`: aplikacja wywołuje `gnmic get` osobno dla każdej kolumny tabeli
+`huawei-bras-user-manage:bras-user-manage/access-tables/access-table` i skleja wynik po `access-index`.
+
+- `gnmi.columns` zastępuje domyślną listę kolumn (bez wpisu używana jest lista wbudowana).
+- `columns_qos: true` dodaje limity CIR/PIR, `columns_flow: true` dodaje liczniki bajtów i pakietów.
+- Prędkości chwilowe wymagają kolumn `ip4-acct-up-flw`, `ip4-acct-dn-flw`, `ip6-acct-up-flw`, `ip6-acct-dn-flw` z `access-user-aaa-info` (są w przykładowym configu).
+- Błąd kolumny wymaganej (login, adres IP, identyfikator sesji, QoS, liczniki) odrzuca cały odczyt.
+
+Fragment rekordu (dane zanonimizowane):
+
+```json
+{
+  "access-index": 21515,
+  "access-interface": "Virtual-Ethernet0/1/2.100",
+  "access-user-basic-info": {
+    "access-user-name": "klient001_AbCd@example.net",
+    "access-ipaddress": "10.0.0.66",
+    "access-mac-address": "0200-0000-0001",
+    "ipv6-pd-addr-prefix": "2001:DB8:0:2::/64"
+  },
+  "access-user-aaa-info": {
+    "acct-session-id": "AGR1-H0000000000000000000AAAAAA",
+    "acc-onlinetime": "546:55:32",
+    "ip4-acct-up-flw": 0,
+    "ip4-acct-dn-flw": 0
+  },
+  "access-user-acl-qos-info": {
+    "user-qos-outbound-info": {
+      "sq-cir": "64",
+      "sq-pir": "64"
+    }
+  }
+}
+```
+
+### 8.4 accel-ppp (telnet)
+
+```
+accel-cmd show sessions ifname,inbound-if,username,calling-sid,ip,ip6,ip6-dp,rate-limit,state,rx-bytes-raw,tx-bytes-raw,rx-pkts,tx-pkts,uptime-raw
+```
+
+```
+ ifname  | inbound-if | username               |    calling-sid    |       ip        |                     ip6                    |          ip6-dp          |  rate-limit   | state  | rx-bytes-raw | tx-bytes-raw  |  rx-pkts  |   tx-pkts  | uptime-raw 
+---------+------------+------------------------+-------------------+-----------------+--------------------------------------------+--------------------------+---------------+--------+--------------+---------------+-----------+------------+------------
+ ppp240  | vlan118    | klient001@example.net  | 02:00:00:00:00:01 | 10.0.1.1        | 2001:db8:101::1/64                         | 2001:db8:201::/64        | 358400/35840  | active | 71257909140  | 1654503771110 | 256022767 | 1377879462 | 7538875    
+ ppp253  | vlan118    | klient002@example.net  | 02:00:00:00:00:02 | 10.0.1.2        | 2001:db8:102::1/64                         | 2001:db8:202::/64        | 102400/10240  | active | 10155980246  | 116751393403  | 24783288  | 87163818   | 7538873    
+ ppp280  | vlan118    | klient003@example.net  | 02:00:00:00:00:03 | 10.0.1.3        | 2001:db8:103::1/64                         | 2001:db8:203::/64        | 358400/35840  | active | 32751876576  | 351922444079  | 64724644  | 294428707  | 7538867
+```
+
+Kolumna `rate-limit` ma postać `download/upload` w kb/s.
+
+---
+
+## 9. Metody rozłączania
 
 | Router | `method` | Realizacja |
 |---|---|---|
@@ -392,7 +510,7 @@ mpagr> client timeline h3ctest@multiplay.pl --days 30
 
 `auto` jest domyślne w CLI, API i webie. `radius` dla accel jest ignorowane - accel nie obsługuje CoA/Disconnect, więc pakiet UDP kończy się timeoutem.
 
-### 8.1 Tryb `monitor` i `enforce`
+### 9.1 Tryb `monitor` i `enforce`
 
 | Tryb | Odczyt sesji | Akcje |
 |---|---|---|
@@ -411,24 +529,24 @@ Nie włączaj `enforce` dla wszystkich soft-routerów jednocześnie. Zacznij od 
 
 ---
 
-## 9. Konfiguracja - referencja parametrów
+## 10. Konfiguracja - referencja parametrów
 
-Plik: `/etc/mpagr/data/config.json` (ścieżka wskazywana przez `MPAGR_CONFIG`).
+Plik: `/etc/mpagr/data/config.json` (ścieżka wskazywana przez `MPAGR_CONFIG`). Kompletny przykład: `deploy/config.example.json`.
 
 Każda wartość tekstowa może używać interpolacji `${ZMIENNA}` lub `${ZMIENNA:-domyslna}`. Brak zmiennej bez wartości domyślnej daje pusty string.
 
-Oznaczenia: **A** = aktywne, **R** = zarezerwowane (nie wpływa na działanie), **D** = przestarzałe.
+Oznaczenia: **A** = aktywne, **R** = bez wpływu na działanie, **D** = przestarzałe. Pełna lista zbędnych kluczy: rozdział 16.
 
-### 9.1 Parametry główne
+### 10.1 Parametry główne
 
 | Parametr | Typ | Domyslnie | St. | Opis |
 |---|---|---|---|---|
 | `verbose` | bool | true | A | logi szczegółowe i raport `ignored` w cyklu |
 | `sleep_time` | int | 90 | A | interwał pętli statusu [s] |
-| `compare_blocked_time` | int | 25 | R | historyczna blokada porównania |
+| `compare_blocked_time` | int | 25 | R | nieodczytywany |
 | `dry_run` | bool | false | A | true = akcje tylko raportowane |
 
-### 9.2 `redis`
+### 10.2 `redis`
 
 | Parametr | Domyslnie | Opis |
 |---|---|---|
@@ -437,10 +555,14 @@ Oznaczenia: **A** = aktywne, **R** = zarezerwowane (nie wpływa na działanie), 
 | `db` | 0 | numer bazy |
 | `password` | null | hasło |
 | `prefix` | mpagr | prefiks kluczy |
-| `socket_timeout` | 5 | timeout połączenia |
+| `socket_timeout` | 5 | timeout operacji |
+| `socket_connect_timeout` | 5 | timeout połączenia |
+| `health_check_interval` | 30 | kontrola połączenia [s] |
+| `retries`, `retry_backoff` | - | ponawianie operacji |
+| `loading_retries`, `loading_wait` | - | oczekiwanie, gdy Redis ładuje dane |
 | `restart_cmd` | null | komenda restartu przy awarii |
 
-### 9.3 `log`
+### 10.3 `log`
 
 | Parametr | Domyslnie | Opis |
 |---|---|---|
@@ -454,15 +576,15 @@ Oznaczenia: **A** = aktywne, **R** = zarezerwowane (nie wpływa na działanie), 
 | `keep_recent` | 1000 | linie w pamięci dla `GET /log` |
 | `target_width` | 14 | szerokość kolumny target |
 
-### 9.4 `api`
+### 10.4 `api`
 
 | Parametr | Domyslnie | St. | Opis |
 |---|---|---|---|
 | `enable` | true | A | API razem z `/ui` |
 | `host` | 127.0.0.1 | A | adres nasłuchu |
 | `port` | 8088 | A | port API i konsoli web |
-| `ui_port` | 8443 | R | wyświetlany przez `main.py web`; UI działa na `api.port` |
-| `token` | null | D | stary token, użyj `api.keys[]` |
+| `ui_port` | - | R | tylko wyświetlany przez `main.py web`; UI działa na `api.port` |
+| `token` | null | R | nieodczytywany, użyj `api.keys[]` |
 | `keys[]` | [] | A | lista kluczy API |
 | `tls.enabled` | false | A | HTTPS |
 | `tls.certfile` | - | A | certyfikat PEM |
@@ -470,7 +592,7 @@ Oznaczenia: **A** = aktywne, **R** = zarezerwowane (nie wpływa na działanie), 
 
 Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes`, `enabled`.
 
-### 9.5 `auth`
+### 10.5 `auth`
 
 | Parametr | Domyslnie | Opis |
 |---|---|---|
@@ -488,7 +610,7 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 
 `auth.local_users[]`: `user`, `password`, `password_sha256`, `role`, `team`, `scopes`, `enabled`, `description`.
 
-### 9.6 `ssh`
+### 10.6 `ssh`
 
 | Parametr | Domyslnie | Opis |
 |---|---|---|
@@ -501,11 +623,11 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `max_sessions` | 10 | limit sesji |
 | `status_bar` | true | pasek na dole |
 
-### 9.7 `shell`
+### 10.7 `shell`
 
 `history`, `vi_mode`, `clear`, `width` (0 = szerokość terminala).
 
-### 9.8 `router.<NAZWA>`
+### 10.8 `router.<NAZWA>`
 
 | Parametr | Domyslnie | Opis |
 |---|---|---|
@@ -515,12 +637,18 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `timeout`, `command_timeout` | 30, 300 | timeouty [s] |
 | `group` | default | etykieta grupy |
 | `mode` | enforce | enforce lub monitor |
+| `radius_nas` | - | adres NAS dla CoA/Disconnect (aliasy: `nas_ip`, `nas`, `coa_nas`, `radius_host`, `nasipaddress`) |
+| `access_source` | `fetch_mode` | auto, telemetry, gnmi, ssh (rozdział 8.1) |
+| `access_telemetry_max_age` | 900 | maksymalny wiek danych [s] |
+| `ssh_fetch_mode` | interface | sposób odczytu SSH (alias: `access_mode`) |
+| `cid_workers`, `cid_batch_size`, `cid_batch_timeout` | 1, 1, 30 | odczyt SSH kolejką poleceń |
+| `cid_log_every`, `cid_source`, `cid_filter_type` | 500, pppoe, pppoe | parametry odczytu po CID |
 | `poll_interval` | 0 | własny interwał (0 = każdy cykl) |
 | `terminate.enter` | system-view, aaa | wejście przed rozłączeniem |
 | `terminate.command` | cut access-user username {username} all | komenda |
 | `terminate.leave` | return | wyjście |
 
-### 9.9 `accel`
+### 10.9 `accel`
 
 | Parametr | Domyslnie | Opis |
 |---|---|---|
@@ -537,11 +665,11 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `groups` | knu, opo | grupa -> numery routerów |
 | `overrides` | {} | ustawienia per router |
 
-### 9.10 `pppoe`
+### 10.10 `pppoe`
 
 | Parametr | Domyslnie | St. | Opis |
 |---|---|---|---|
-| `source` | router | A | router = pula SSH/telnet, accel = lokalny accel-cmd |
+| `source` | router | R | wartość odczytywana, ale bez wpływu na wybór źródła |
 | `watch_interval` | null | A | interwał cyklu (null = sleep_time/4, min 10 s) |
 | `min_uptime` | 300 | A | min. uptime dla disconnectu |
 | `coa_min_uptime` | 0 | A | min. uptime dla CoA |
@@ -554,43 +682,70 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `missing_guard` | enabled, max_actions 25, max_ratio 0.3 | A | ochrona przed masowym disconnect |
 | `queues.max_per_loop` | 100 | A | limit akcji w cyklu |
 | `disconnect.method` | auto | A | auto, telnet, ssh, radius |
-| `actions_via_queue` | false | R | akcje synchroniczne w cyklu |
+| `actions_via_queue` | false | R | nieodczytywany |
 | `disconnect_missing` | - | D | zastąpione przez orphan_policy |
 | `allow_router_terminate`, `terminate_command` | - | R | nieużywane |
 
-`pppoe.history`: `enabled`, `days` (7), `max_samples` (5000), `heartbeat` (300 - dla wykresów transferu ustaw 60).
+`pppoe.history` (odczyt historii w diagnostyce): `enabled`, `max_samples` (5000). Zapis historii konfiguruje sekcja `history_db` (rozdział 10.14).
 
 `pppoe.diagnostics`: `nat444_days`, `timeline_days`, `timeline_fallback_days`, `history_limit`, `max_targets`, `action_limit`, `offline_log` (debug lub off).
 
-`pppoe.accel` (legacy): `enabled`, `host`, `port`, `binary`.
-
-### 9.11 `radius`
+### 10.11 `radius`
 
 | Parametr | Domyslnie | Opis |
 |---|---|---|
 | `secret` | - | shared secret |
 | `dictionary` | data/dictionary | słownik atrybutów |
 | `timeout`, `retries` | 30, 2 | UDP |
+| `coaport` | 3799 | port CoA/Disconnect |
+| `radacct_days` | 60 | okno historii radacct |
 | `session_cache_ttl` | 120 | cache sesji RADIUS dla loginu |
 | `active_session_days` | 30 | okno szukania aktywnej sesji |
-| `history_days` | 30 | okno historii radacct |
-| `allow_without_session_id` | true | wysyłka bez Acct-Session-Id |
 | `nas_fallback` | true | NAS z configu, gdy brak w radacct |
 | `coa_attributes` | Huawei-* | mapowanie prędkości |
 
-### 9.12 Pozostałe sekcje
+### 10.12 Pozostałe sekcje
 
 `nat444`: `default_days` (7), `max_rows` (500); `database` i `table` są zarezerwowane (nazwa zaszyta w zapytaniu).
 
 `safety.allow_router_cut` (domyślnie false): blokuje masowe rozłączenie całego routera w API (403) i ukrywa je w UI.
 
-`tacacs`: `enabled`, `servers[]` (host, port, key, timeout, secondary), `encrypt`, `allow_unencrypted`, `lenient_type`, `authen_type`, `authorization`, `accounting`, `service`, `source`, `debug`.
+`tacacs`: TACACS+ nie jest używany w tej instalacji (rozdział 16).
 
 `mysql.*` i `pgsql.isas`: `driver`, `host`, `port`, `user`, `password`, `database`, `collation`, `charset`, `connect_timeout`, a dla PgSQL `dsn`.
 
+### 10.13 `gnmi`
+
+| Parametr | Domyślnie | Opis |
+|---|---|---|
+| `enabled` | false | włącza odczyt telemetryczny |
+| `binary` | /usr/local/bin/gnmic | ścieżka do gnmic |
+| `username`, `password` | - | konto na routerze |
+| `password_via_env` | true | hasło przekazywane w zmiennej środowiskowej, nie w argumentach |
+| `encoding` | json | kodowanie |
+| `mode` | columns | columns (cykliczny `get` po kolumnach) lub subskrypcja |
+| `sample_interval` | 300s | przerwa między odczytami |
+| `columns`, `columns_qos`, `columns_flow` | lista wbudowana, true, true | zakres odczytu |
+| `columns_timeout` | 120s | limit pojedynczego `gnmic get` |
+| `subprocess_timeout`, `preflight_timeout` | 240, 20 | limity procesu i testu połączenia [s] |
+| `tls.enabled`, `tls.skip_verify` | false, true | TLS |
+| `routers.<NAZWA>` | - | `host`, `port` (57400); nazwa jak w sekcji `router` |
+
+Parametry z poziomu `gnmi` można nadpisać w `gnmi.routers.<NAZWA>`.
+
+### 10.14 `history_db` i `metrics`
+
+`history_db`: `enabled` (true), `database` (agry; **nazwa wpisu w `mysql.*`**, a nie bazy), `table` (session_history), `flush_seconds` (60), `retention_days` (30), `prune_every` (3600). Odczyt historii korzysta na sztywno z `agry.session_history`, więc nie zmieniaj `database` i `table`.
+
+`metrics` (endpoint `GET /metrics` dla Prometheusa): `enabled` (true), `open` (true), `prefix` (mpagr), `per_login` (true), `include_ip`, `include_kind`, `include_counters` (false). Przy `open: true` endpoint jest dostępny bez klucza i zawiera loginy, dlatego ogranicz dostęp firewallem. Ustawienie `open: false` nie działa obecnie z kluczem w nagłówku (odpowiedź 401). Szczegóły i dashboard: `docs/GRAFANA.md`.
+
+### 10.15 `grafana`
+
+Proxy `/grafana` (wbudowane w API): `enabled`, `public_path`, `upstream`, `upstream_subpath`, `tls_verify`, `ca_file`, `timeout`, `auth.mode` (none, basic, bearer). Panele w karcie klienta: `url`, `api_key`, `org_id`, `dashboard_uid`, `dashboard_slug`, `datasource_uid`, `default_range`, `refresh`, `ranges`, `panels[]` (`id`, `title`, `width`, `height`).
+
 ---
 
-## 10. Diagnostyka i typowe błędy
+## 11. Diagnostyka i typowe błędy
 
 | Objaw | Przyczyna | Rozwiązanie |
 |---|---|---|
@@ -600,17 +755,12 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `free(): invalid pointer` lub exit 134 | dialog PAM alokowany pamięcią Pythona | `auth.pam.isolated: true` (domyślnie) |
 | PAM `AUTHINFO_UNAVAIL` | brak dostępu do `/etc/shadow` | `SupplementaryGroups=shadow` + `CAP_DAC_OVERRIDE` |
 | PAM `OPEN_ERR (brak /etc/pam.d/<usluga>)` | brak pliku PAM | `cp deploy/pam.d-mpagr /etc/pam.d/mpagr` |
-| `NameError: name 'bands' is not defined` | brak inicjalizacji słowników w `stats()` | `bands = {}` i `states = {}` na początku `Diagnostics.stats()` |
-| `Cannot set properties of null (setting 'onclick')` | handler dla usuniętego przycisku | usuń `$('#bulk-router').onclick` |
-| `Unknown exception: ...check_channel_pty_request() takes 7 ... 8 were given` | sygnatura bez parametru `channel` | `check_channel_pty_request(self, channel=None, ...)` |
-| `UnboundLocalError: cannot access local variable 'args'` | cień zmiennej w domknięciu | użyj `arg_list` zamiast `args` |
-| `cannot import name 'create_web_router'` | brak fabryki routera web | `def create_web_router(ctx)` w `web.py` |
-| `nieoczekiwany typ odpowiedzi 1` (TACACS) | tac_plus wysyła AUTHEN jako type=1 | `tacacs.lenient_type: true` |
-| `Stray: packet (sequence number: N)` | dialog na wielu połączeniach | dialog musi iść po jednym sockecie (obsługiwane) |
-| `SyntaxError: Unexpected token '<'` w JS | HTML poza template literal | `node --check` na `PAGE` przed wdrożeniem |
+| dane NE8000 nie odświeżają się po pierwszym odczycie | brak udanych próbek gNMI | szukaj w logu `gNMI` i `kolumny:`; sprawdź `gnmi.routers`, hasło i `gnmic` |
+| po pewnym czasie ponowny odczyt SSH | próbka gNMI wygasła | zwiększ `access_telemetry_max_age`, sprawdź czas cyklu |
+| brak prędkości i liczników | `columns_flow: false` lub brak kolumn `*-acct-*-flw` | uzupełnij `gnmi.columns` |
 | sesje accel znikają z cache | router pominięty przez `poll_interval` bez podstawienia | `RouterPool._last` trzyma migawkę; sprawdź `/diag/refresh` |
 
-### 10.1 Przydatne polecenia
+### 11.1 Przydatne polecenia
 
 ```bash
 # status bez API
@@ -619,11 +769,11 @@ cd /opt/mpagr && sudo -u mpagr .venv/bin/python main.py status | jq
 # jeden cykl (przy dry_run=true zero akcji)
 sudo -u mpagr .venv/bin/python main.py poll | jq '.summary'
 
+# testy automatyczne
+python3 -m pytest -q tests
+
 # test CLI accel
 .venv/bin/python -m application.accel --probe 172.31.8.30 --dump | head -30
-
-# test TACACS
-.venv/bin/python -m application.auth --probe 172.31.8.121 --user pkielech --authen ascii
 
 # skladnia JS w web.py
 python3 - <<'PY'
@@ -636,7 +786,7 @@ node --check /tmp/w.js
 
 ---
 
-## 11. Bezpieczeństwo
+## 12. Bezpieczeństwo
 
 1. `data/config.json` w repozytorium nie zawiera sekretów - używa `${ENV}`. Wartości trzymaj w `/etc/mpagr/mpagr.env` (0600).
 2. Klucze API: preferuj `sha256` zamiast wartości jawnej; osobny klucz na zespół; `enabled: false` zamiast kasowania.
@@ -649,7 +799,7 @@ node --check /tmp/w.js
 9. `raw_exclude` nie kopiuje do cache pól wrażliwych z routerów.
 10. Po zmianie `MPAGR_SESSION_SECRET` wszyscy użytkownicy web zostaną wylogowani.
 
-### 11.1 Checklist wdrożeniowy
+### 12.1 Checklist wdrożeniowy
 
 - `--check` bez błędów, porty 8088 i 55200 wolne
 - `mpagr.env` uzupełniony, `chmod 600`
@@ -666,7 +816,7 @@ node --check /tmp/w.js
 
 ---
 
-## 12. Backup i odtwarzanie
+## 13. Backup i odtwarzanie
 
 ```bash
 # konfiguracja i klucze
@@ -680,7 +830,7 @@ Odtworzenie na nowej maszynie: instalacja, przywrócenie `/etc/mpagr`, `systemct
 
 ---
 
-## 13. API - skrót
+## 14. API - skrót
 
 Auth: `X-API-Key` albo `Authorization: Bearer`, albo ciasteczko sesji (web).
 
@@ -700,6 +850,13 @@ Auth: `X-API-Key` albo `Authorization: Bearer`, albo ciasteczko sesji (web).
 | GET | `/diag/timeline/{ident}` | read | oś czasu |
 | GET | `/diff` | read | ostatnie porównanie |
 | GET | `/nat444` | read | ip, days, limit, active_only |
+| GET | `/nat444/find`, `/nat444/lookup`, `/nat444/session/{id}` | read | wyszukiwanie po adresie, porcie, sesji |
+| GET | `/diag/history_mysql/{ident}` | read | próbki z `session_history` |
+| GET | `/diag/action/{id}` | read | szczegóły akcji |
+| GET | `/grafana/config`, `/grafana/panels`, `/grafana/embed/{login}` | read | integracja z Grafaną |
+| GET | `/metrics` | wg `metrics.open` | metryki Prometheusa |
+| GET | `/guide`, `/guide/{name}` | - | dokumentacja w przeglądarce |
+| POST | `/refresh`, `/ui/login`, `/ui/logout` | terminate, - | odświeżenie, sesja web |
 | POST | `/coa` | terminate | login lub ip, down, up, wait |
 | POST | `/disconnect` | terminate | login lub ip, wait |
 | POST | `/diag/terminate` | terminate | field, match, router, method, force, dry_run, queue |
@@ -741,7 +898,7 @@ curl -s -H "X-API-Key: $KEY" -OJ "$URL/logs/download?start=2026-10-30T08:00&patt
 
 ---
 
-## 14. Kolejność pierwszeństwa przy rozłączaniu
+## 15. Kolejność pierwszeństwa przy rozłączaniu
 
 ```
 dry_run=true          -> akcja nie leci, status skipped
@@ -754,3 +911,66 @@ force                 -> pomija max_targets w shellu i API
 ```
 
 Wybór metody: `auto` = accel -> telnet, NE8000 -> ssh. Jawne `radius` działa tylko dla NE8000.
+
+---
+
+## 16. Porządki: elementy zbędne i zdublowane
+
+Stan po przeglądzie z 2026-12-16. Poza usunięciem pakietu `booktype` nic z tej listy nie zostało jeszcze skasowane.
+
+### 16.1 Klucze konfiguracji do usunięcia (kod ich nie odczytuje lub nie używa)
+
+| Klucz | Uwagi |
+|---|---|
+| `compare_blocked_time` | występuje tylko w wartościach domyślnych |
+| `api.token` | zastąpiony przez `api.keys[]` |
+| `api.ui_port` | tylko wypisywany przez `main.py web` |
+| `radius.history_days` | brak odczytu |
+| `radius.allow_without_session_id` | w kodzie na stałe `false` |
+| `pppoe.actions_via_queue`, `action_error_cooldown`, `access_source_warmup_seconds` | brak odczytu |
+| `pppoe.block_rates`, `compare_debug`, `debug_ident` | brak odczytu |
+| `pppoe.accel.*` | brak użycia |
+| `pppoe.history.days`, `heartbeat`, `backend` | bez wpływu na działanie |
+| `pppoe.access_source`, `access_cmd_*`, `access_*_timeout`, `access_dump`, `access_mode`, `access_telemetry_warmup` | czytane tylko przez nieużywaną funkcję `huawei_access.collect_for_router` |
+| `pppoe.disconnect_missing` | przestarzały, użyj `orphan_policy` |
+| `gnmi.columns_workers`, `columns_batch` | pojawiają się tylko w komunikacie logu |
+| `gnmi.columns_flow_every`, `columns_qos_every` | brak odczytu |
+| `router.<NAZWA>.watch_interval` | działa tylko `pppoe.watch_interval` |
+| sekcja `telemetry` (najwyższy poziom) | brak odczytu |
+| sekcja `tacacs`, zmienna `MPAGR_TACACS_KEY` | TACACS+ nie jest używany |
+| `nat444.database`, `table` | nazwa tabeli zaszyta w zapytaniu |
+
+### 16.2 Duplikaty
+
+| Co | Gdzie | Propozycja |
+|---|---|---|
+| dni historii radacct | `radius.radacct_days`, `pppoe.diagnostics.radacct_days` | jeden klucz |
+| `timeline_fallback_days`, `action_limit` | przypisywane dwukrotnie w `diagnostics.py`, druga wartość nadpisuje config | usunąć drugie przypisanie |
+| historia sesji | `pppoe.history` (odczyt) i `history_db` (zapis) | jedna sekcja |
+| adres Grafany | `grafana.url` i `grafana.upstream` | jeden adres |
+| wiek danych telemetrycznych | `router.<NAZWA>.access_telemetry_max_age` i `pppoe.access_telemetry_max_age` | tylko w `router` |
+| aliasy NAS | `radius_nas` i pięć aliasów | zostawić `radius_nas` |
+| startowy config | `deploy/config.example.json` i tekst w `deploy/install_mpagry.sh` | instalator powinien kopiować plik przykładowy |
+| unit systemd | `bin/mpagr.service` i `deploy/mpagr.service` (inne konto i plik env) | zostawić `deploy/mpagr.service` |
+| ścieżka configu | cron: `/opt/mpagr/data/config.json`, instalacja: `/etc/mpagr/data/config.json` | ujednolicić w `deploy/cron` |
+| panele Grafany w GUI | stała `GRAFANA` w `web.py` i sekcja `grafana` | tylko config |
+
+### 16.3 Nieużywany kod i pakiety
+
+Pakiety w `requirements.txt` bez importu w kodzie: `prettytable`, `grpcio`, `protobuf` (telemetria korzysta z programu `gnmic`). Pakiet `booktype` usunięto (w czystym środowisku psuł import `redis`).
+
+| Plik | Elementy |
+|---|---|
+| całe moduły | `redis_queue.py`, `telemetry.py` |
+| `gnmi_dialin.py` | `create_telemetry_router` nie jest podpięty w API, `/telemetry/*` nie działa |
+| `huawei_access.py` | `collect_for_router`, `AccessCollector` |
+| `router.py` | `parse_pppoe_brief_cids`, `_clone_worker`, `by_kind`, `by_group`, `poll_all` |
+| `api.py` | `_slim_nat444`, import `zipfile` |
+| `web.py` (JS) | `chartBars`, `chartTraffic`, `routerMassTerminate`, pierwsza `loadGrafana` z `grafanaUrl`, zdublowane `parseBytes`, `fmtBytes`, `shortLogin`, `chartActions` |
+| `db.py` | `sql_radius_pppoe_sessions`, `isas_speed` |
+| `pppoe.py` | `date_string_to_seconds`, `is_open` |
+| `client.py` | `iface_vlan`, `_raw_params`, `merge_customer`, `band_text`, `db_band`, `raw_rows` |
+| `cache.py`, `history.py`, `radius.py` | `StateStore.incr`, `HistoryStore.sample` (pusta), `history.series`, `radius._cache_key` |
+| `table.py` | `render_kv`, `bar`, `flatten` |
+| `auth.py`, `paths.py`, `redis_server.py` | `AuthManager.keys_public`, `project_root`, `RedisProxy.raw`, `RedisGuard.health` |
+| `agr.py` | powtórzony `import time`, instrukcja `self.ppp = self.ppp` |

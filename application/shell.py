@@ -1,5 +1,5 @@
-"""Konsola shell MPAGR - tabele ASCII, historia jak w bashu, prompt na dole,
-audyt komend (TACACS accounting + log "kto co").
+"""Konsola MPAGR: tabele, historia poleceń, pasek stanu na dole i audyt komend
+(TACACS accounting oraz log z użytkownikiem).
 
 ./main.py shell [--plain]
 """
@@ -26,6 +26,7 @@ MISSING = []
 
 
 def _imp(dotted):
+    """Importuje symbol; przy braku zapisuje jego nazwę w MISSING i zwraca None."""
     module, _, symbol = dotted.rpartition(".")
     try:
         return getattr(__import__(module, fromlist=[symbol]), symbol)
@@ -50,21 +51,21 @@ PROMPT_TOOLKIT = all(x is not None for x in (PromptSession, NestedCompleter,
 PROMPT_TOOLKIT_ERROR = ", ".join(MISSING) or None
 
 HELP_ROWS = [
-    ["status", "stan procesu, cache, routerow, DB"],
-    ["refresh [router]", "odswiez cache sesji z routerow"],
+    ["status", "stan procesu, cache, routerów, DB"],
+    ["refresh [router]", "odśwież cache sesji z routerów"],
     ["pppoe stats", "statystyki (tabele + SUM)"],
     ["pppoe show <pole> <fraza> [router]", "szukaj sesji (ip|login|client|ip6|pd|if|mac|band|state)"],
     ["pppoe show all [router]", "wszystkie sesje z cache"],
-    ["pppoe terminate <pole> <fraza> [router] [--ssh] [--force]", "rozlacz (domyslnie RADIUS)"],
-    ["client show <ip|login> [--days N] [--raw]", "pelna diagnostyka"],
+    ["pppoe terminate <pole> <fraza> [router] [--ssh] [--force]", "rozłącz (domyślnie RADIUS)"],
+    ["client show <ip|login> [--days N] [--raw]", "pełna diagnostyka"],
     ["client history <ip|login> [--days N] [--limit N] [--active]", "radacct"],
     ["client nat444 <ip> [--days N] [--active]", "NAT444 (public IP + porty)"],
-    ["nat444 find <public_ip> <port> [czas]", "kto mial public_ip:port (MySQL nat444_find)"],
+    ["nat444 find <public_ip> <port> [czas]", "kto miał public_ip:port (MySQL nat444_find)"],
     ["nat444 lookup <public_ip> <port> [czas]", "wszystkie przypisania portu (MySQL nat444_lookup)"],
-    ["nat444 session <Acct-Session-Id>", "przypisania portow jednej sesji"],
-    ["client timeline <ip|login> [--days N]", "os czasu (sesje, adresacje, NAT)"],
+    ["nat444 session <Acct-Session-Id>", "przypisania portów jednej sesji"],
+    ["client timeline <ip|login> [--days N]", "oś czasu (sesje, adresacje, NAT)"],
     ["actions [N]", "lista akcji COA/Disconnect"],
-    ["action <id>", "szczegoly jednej akcji"],
+    ["action <id>", "szczegóły jednej akcji"],
     ["router", "routery z config.json"],
     ["whoami", "kto korzysta z konsoli"],
     ["history [N] | !N | !! | log [N] | clear | help | exit", ""],
@@ -82,7 +83,9 @@ if PROMPT_TOOLKIT:
 
 
 class Shell:
+    """Interaktywna konsola MPAGR."""
     def __init__(self, ctx, plain=False):
+        """Odczytuje ustawienia sekcji "shell"."""
         self.ctx = ctx
         self.diag = ctx.diag
         self.logger = ctx.logger
@@ -92,15 +95,14 @@ class Shell:
         self.clear_on_start = bool(cfg.get("clear", True))
         self.width = int(cfg.get("width") or 0)
         self.plain = plain
-        self.principal = None                       # v8: kto uzywa konsoli
+        self.principal = None                       # użytkownik konsoli
         self.auth = getattr(ctx, "auth", None)
         self._commands = []
         self._session = None
         self._readline = None
 
-    # ---------------------------------------------------------------- audyt
     def _audit(self, line, status="ok"):
-        """Raport komendy: TACACS accounting + log 'kto co' (bez warunkowych przypisan)."""
+        """Rejestruje polecenie w TACACS accounting i logu."""
         principal = getattr(self, "principal", None)
         auth = getattr(self, "auth", None)
         if principal is None or auth is None:
@@ -118,21 +120,23 @@ class Shell:
         except Exception as exc:
             self.logger.log("exception", "audit: %s" % exc, "SHELL")
     def who(self):
+        """Zwraca etykietę użytkownika konsoli."""
         principal = getattr(self, "principal", None)
         return principal.label() if principal is not None else "-"
 
-    # ---------------------------------------------------------------- render
     def _width(self):
+        """Zwraca szerokość wyjścia."""
         return min(self.width or terminal_width(), terminal_width())
 
     def _emit(self, payload):
+        """Wypisuje wynik diagnostyki: tabele, noty i błąd."""
         if payload is None:
             return
         if not isinstance(payload, dict):
             print(payload)
             return
         for block in payload.get("kv") or []:
-            print(render(["parametr", "wartosc"], block.get("items") or [],
+            print(render(["parametr", "wartość"], block.get("items") or [],
                          title=block.get("title"), width=self._width(), header_align="l"))
         for table in payload.get("tables") or []:
             print(render(table.get("columns") or [], table.get("rows") or [],
@@ -143,15 +147,17 @@ class Shell:
         for note in payload.get("notes") or []:
             print("  \033[90m%s\033[0m" % note)
         if payload.get("show_count") and payload.get("count") is not None:
-            print("  wynikow: %s" % payload["count"])
+            print("  wyników: %s" % payload["count"])
         if payload.get("error"):
             print("\n\033[91m%s\033[0m" % payload["error"])
 
     def _emit_flat(self, data, title="status"):
-        print(render(["parametr", "wartosc"], [[k, v] for k, v in self._walk(data)],
+        """Wypisuje słownik jako tabelę parametr-wartość."""
+        print(render(["parametr", "wartość"], [[k, v] for k, v in self._walk(data)],
                      title=title, width=self._width(), header_align="l"))
 
     def _walk(self, data, prefix=""):
+        """Spłaszcza zagnieżdżony słownik do par klucz-wartość."""
         for key, value in (data or {}).items():
             name = "%s%s" % (prefix, key)
             if isinstance(value, dict):
@@ -164,9 +170,9 @@ class Shell:
             else:
                 yield name, "" if value is None else value
 
-    # ---------------------------------------------------------------- parsowanie
     @staticmethod
     def _flags(tokens):
+        """Oddziela flagi --x od pozostałych argumentów."""
         flags, rest = set(), []
         for token in tokens:
             if token.startswith("--"):
@@ -177,6 +183,7 @@ class Shell:
 
     @staticmethod
     def _int(value, default=None):
+        """Zamienia wartość na int albo zwraca domyślną."""
         try:
             return int(value)
         except (TypeError, ValueError):
@@ -184,6 +191,7 @@ class Shell:
 
     @staticmethod
     def _opts(rest):
+        """Rozdziela argumenty na opcje (z liczbą lub bez) i pozycyjne."""
         opts, plain, index = {}, [], 0
         while index < len(rest):
             token = rest[index]
@@ -200,8 +208,8 @@ class Shell:
             index += 1
         return opts, plain
 
-    # ---------------------------------------------------------------- komendy
     def execute(self, line):
+        """Wykonuje jedną linię polecenia."""
         line = (line or "").strip()
         if not line:
             return
@@ -222,7 +230,7 @@ class Shell:
                     print("pusta historia")
                     return
             else:
-                print("uzycie: !N (numer z 'history') albo !! (ostatnie)")
+                print("użycie: !N (numer z 'history') albo !! (ostatnie)")
                 return
 
         self._commands.append(line)
@@ -231,7 +239,7 @@ class Shell:
         try:
             tokens = shlex.split(line)
         except ValueError as exc:
-            print("blad skladni: %s" % exc)
+            print("błąd składni: %s" % exc)
             return
         if not tokens:
             return
@@ -245,7 +253,7 @@ class Shell:
                              width=self._width()))
             elif cmd == "whoami":
                 self._emit({"kv": [{"title": "Konsola", "items": [
-                    ["uzytkownik", self.who()],
+                    ["użytkownik", self.who()],
                     ["metoda", getattr(self.principal, "method", "-")],
                     ["rola", getattr(self.principal, "role", "-")],
                     ["team", getattr(self.principal, "team", "-")],
@@ -299,9 +307,10 @@ class Shell:
             raise
         except Exception as exc:
             self.logger.log("exception", "shell: %s" % exc, "SHELL")
-            print("\033[91mBLAD: %s\033[0m" % exc)
+            print("\033[91mBŁĄD: %s\033[0m" % exc)
 
     def _pppoe(self, args):
+        """Obsługuje polecenia pppoe."""
         sub = args[0].lower() if args else "help"
         flags, rest = self._flags(args[1:])
         if sub == "stats":
@@ -330,12 +339,12 @@ class Shell:
                 ["pppoe stats", "statystyki"],
                 ["pppoe show <pole> <fraza> [router]", "szukaj sesji"],
                 ["pppoe show all [router]", "wszystkie sesje"],
-                ["pppoe terminate <pole> <fraza> [router] [--ssh]", "rozlacz"],
+                ["pppoe terminate <pole> <fraza> [router] [--ssh]", "rozłącz"],
             ], title="pppoe", width=self._width()))
 
     @staticmethod
     def _join_time(tokens):
-        """['2026-10-27','11:13:00'] -> '2026-10-27 11:13:00'; ['...T...'] -> jak jest."""
+        """Łączy datę i godzinę podane jako dwa argumenty."""
         tokens = [t for t in (tokens or []) if t]
         if not tokens:
             return None
@@ -344,18 +353,19 @@ class Shell:
         return tokens[0]
 
     def _nat444(self, args):
+        """Obsługuje polecenia nat444."""
         flags, rest = self._flags(args)
         opts, plain = self._opts(rest)
         if not plain:
             print(render(["polecenie", "opis"], [
                 ["nat444 <ip> [--days N] [--active]",
-                 "przypisania portow klienta (FramedIPAddress)"],
+                 "przypisania portów klienta (FramedIPAddress)"],
                 ["nat444 find <public_ip> <port> [czas]",
-                 "kto mial port (funkcja MySQL nat444_find)"],
+                 "kto miał port (funkcja MySQL nat444_find)"],
                 ["nat444 lookup <public_ip> <port> [czas]",
                  "wszystkie przypisania portu (procedura MySQL)"],
                 ["nat444 session <Acct-Session-Id>",
-                 "przypisania portow jednej sesji"],
+                 "przypisania portów jednej sesji"],
             ], title="nat444", width=self._width()))
             return
 
@@ -381,6 +391,7 @@ class Shell:
                                     active_only="active" in flags))
 
     def _client(self, args):
+        """Obsługuje polecenia client."""
         sub = args[0].lower() if args else "help"
         flags, rest = self._flags(args[1:])
         opts, plain = self._opts(rest)
@@ -407,7 +418,7 @@ class Shell:
             data = self.diag.timeline(plain[0], days=opts.get("days"))
             rows = [[lane["label"], bar.get("from"), bar.get("to"), bar.get("label") or ""]
                     for lane in data.get("lanes") or [] for bar in lane.get("bars") or []]
-            print(render(["os", "od", "do", "wartosc"], rows,
+            print(render(["oś", "od", "do", "wartość"], rows,
                          title="timeline %s (%s dni)" % (data.get("login") or data.get("ip"),
                                                          data.get("days")),
                          width=self._width()))
@@ -415,24 +426,25 @@ class Shell:
                 print("  \033[90m%s\033[0m" % note)
         else:
             print(render(["polecenie", "opis"], [
-                ["client show <ip|login> [--days N] [--raw]", "pelna diagnostyka"],
+                ["client show <ip|login> [--days N] [--raw]", "pełna diagnostyka"],
                 ["client history <ip|login> [--days N] [--limit N]", "radacct"],
                 ["client nat444 <ip> [--days N] [--active]", "NAT444"],
-                ["client timeline <ip|login> [--days N]", "os czasu"],
+                ["client timeline <ip|login> [--days N]", "oś czasu"],
             ], title="client", width=self._width()))
 
-    # ---------------------------------------------------------------- historia
     def _history(self):
+        """Zwraca historię w pliku, a przy błędzie w pamięci."""
         try:
             directory = os.path.dirname(self.history_path)
             if directory:
                 os.makedirs(directory, exist_ok=True)
             return FileHistory(self.history_path)
         except Exception as exc:
-            self.logger.display("e1", "historia (fallback in-memory): %s" % exc, "SHELL")
+            self.logger.display("e1", "historia będzie tylko w pamięci: %s" % exc, "SHELL")
             return InMemoryHistory()
 
     def _toolbar(self):
+        """Buduje pasek stanu."""
         if FormattedText is None:
             return ""
         try:
@@ -451,7 +463,7 @@ class Shell:
         width = self._width()
         line1 = (" %s | MPAGR %s | %s | sesje %s | cache %ss | jobs %s | %s"
                  % (label, version, who, sessions, age, jobs, summary))
-        line2 = " up/down historia   Ctrl-R szukaj   Tab dopelnia   help   exit "
+        line2 = " up/down historia   Ctrl-R szukaj   Tab dopełnia   help   exit "
         return FormattedText([
             ("class:toolbar", "\n" + line1[:width].ljust(width)),
             ("class:toolbar", "\n"),
@@ -459,6 +471,7 @@ class Shell:
         ])
 
     def _completer(self):
+        """Buduje podpowiedzi poleceń."""
         if NestedCompleter is None:
             return None
         routers = {r["name"]: None for r in self.diag.routers()} or None
@@ -478,24 +491,25 @@ class Shell:
         })
 
     def _welcome(self):
+        """Wypisuje baner powitalny."""
         version = "-"
         try:
             version = self.ctx.status().get("version")
         except Exception:
             pass
-        lines = ["MPAGR %s  -  MULTIPLAY AGR management" % version]
+        lines = ["MPAGR %s  -  MULTIPLAY AGR manager" % version]
         try:
-            lines.append("%s  |  %s router(ow)  |  %s  |  verbose=%s  |  dry_run=%s"
+            lines.append("%s  |  routery: %s  |  %s  |  verbose=%s  |  dry_run=%s"
                          % (getattr(self.ctx, "host_label", "mpagr"),
                             len(self.diag.routers()), self.who(),
                             self.ctx.cfg.get("verbose"), self.ctx.cfg.get("dry_run")))
         except Exception:
             pass
         print(banner(lines, width=self._width()))
-        print("\033[90mup/down historia | Ctrl-R szukaj | Tab dopelnia | Ctrl-D/exit konczy\033[0m")
+        print("\033[90mup/down historia | Ctrl-R szukaj | Tab dopełnia | Ctrl-D/exit kończy\033[0m")
 
-    # ---------------------------------------------------------------- petla
     def _make_session(self):
+        """Tworzy sesję prompt_toolkit."""
         options = {
             "history": self._history(),
             "completer": self._completer(),
@@ -516,6 +530,7 @@ class Shell:
         return PromptSession(**options)
 
     def run(self):
+        """Uruchamia pętlę konsoli."""
         interactive = bool(getattr(sys.stdin, "isatty", lambda: False)())
         if self.clear_on_start and not self.plain and interactive:
             os.system("clear")
@@ -524,9 +539,9 @@ class Shell:
         if not interactive:
             return self._run_plain()
         if not PROMPT_TOOLKIT:
-            print("\033[93mprompt_toolkit niedostepny (%s) - tryb plain (readline).\033[0m"
+            print("\033[93mbrak prompt_toolkit (%s), tryb plain (readline).\033[0m"
                   % PROMPT_TOOLKIT_ERROR)
-            print("\033[90mzainstaluj: %s -m pip install prompt_toolkit\033[0m" % sys.executable)
+            print("\033[90minstalacja: %s -m pip install prompt_toolkit\033[0m" % sys.executable)
             return self._run_plain()
         if self.plain:
             return self._run_plain()
@@ -543,6 +558,7 @@ class Shell:
         return 0
 
     def _run_plain(self):
+        """Uruchamia pętlę konsoli na readline, bez prompt_toolkit."""
         try:
             import readline
             try:

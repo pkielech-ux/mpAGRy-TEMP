@@ -1,8 +1,7 @@
-"""Proxy same-origin do Grafany (bez TLS przegladarki -> Grafana).
+"""Proxy do Grafany pod adresem konsoli MPAGR.
 
-Przegladarka widzi tylko https://<konsola>:8088/grafana/... , a MPAGR
-laczy sie do Grafany po HTTPS po stronie serwera (opcjonalnie bez weryfikacji
-certu - wewnetrzny self-signed).
+Przeglądarka łączy się tylko z MPAGR (/grafana/...), a MPAGR łączy się do
+Grafany po stronie serwera. Weryfikację certyfikatu ustawia grafana.tls_verify.
 """
 from __future__ import annotations
 
@@ -21,10 +20,12 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
 
 
 def _config(ctx):
+    """Zwraca sekcję grafana z konfiguracji."""
     return ((getattr(ctx, "cfg", {}) or {}).get("grafana") or {})
 
 
 def create_grafana_router(ctx, read_dependency):
+    """Buduje router przekazujący żądania do Grafany."""
     cfg = _config(ctx)
     public = str(cfg.get("public_path") or "/grafana").rstrip("/")
     upstream = str(cfg.get("upstream") or "").rstrip("/")
@@ -44,6 +45,7 @@ def create_grafana_router(ctx, read_dependency):
     router = APIRouter(prefix=public)
 
     def _auth_header():
+        """Zwraca nagłówek Authorization wymagany przez Grafanę albo None."""
         if mode == "basic" and auth_cfg.get("username"):
             raw = ("%s:%s" % (auth_cfg["username"], auth_cfg.get("password") or "")).encode()
             return "Basic " + base64.b64encode(raw).decode()
@@ -52,23 +54,26 @@ def create_grafana_router(ctx, read_dependency):
         return None
 
     async def _fetch(method, url, headers, body):
+        """Wysyła żądanie do Grafany w puli wątków."""
         def _run():
+            """Wykonuje żądanie HTTP i zwraca status, nagłówki i treść."""
             request = urllib.request.Request(url, data=body, method=method, headers=headers)
             try:
                 with urllib.request.urlopen(request, timeout=timeout, context=context) as resp:
                     return resp.status, dict(resp.headers), resp.read()
             except urllib.error.HTTPError as exc:
                 return exc.code, dict(exc.headers or {}), exc.read() or b""
-            except Exception as exc:                       # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 return 599, {"Content-Type": "text/plain; charset=utf-8"}, str(exc).encode()
 
         return await run_in_threadpool(_run)
 
     async def _proxy(request: Request, path: str):
+        """Przekazuje żądanie do Grafany i zwraca jej odpowiedź."""
         if not cfg.get("enabled", False) or not upstream:
-            return JSONResponse({"error": "grafana proxy wylaczony"}, status_code=503)
+            return JSONResponse({"error": "proxy Grafany jest wyłączone"}, status_code=503)
         if ".." in path:
-            return JSONResponse({"error": "niedozwolona sciezka"}, status_code=400)
+            return JSONResponse({"error": "niedozwolona ścieżka"}, status_code=400)
 
         url = upstream + subpath + ("/" + path if path else "/")
         if request.url.query:
@@ -106,11 +111,13 @@ def create_grafana_router(ctx, read_dependency):
     @router.api_route("/", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
                       dependencies=[read_dependency], include_in_schema=False)
     async def _root(request: Request):
+        """Obsługuje żądanie do głównej ścieżki Grafany."""
         return await _proxy(request, "")
 
     @router.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
                       dependencies=[read_dependency], include_in_schema=False)
     async def _any(request: Request, path: str):
+        """Obsługuje żądanie do dowolnej ścieżki Grafany."""
         return await _proxy(request, path)
 
     return router

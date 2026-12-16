@@ -8,28 +8,36 @@ from datetime import datetime
 
 
 class _Base:
+    """Wspólna baza klas przechowujących dane w Redisie pod wspólnym prefiksem."""
     def __init__(self, client, prefix="mpagr"):
+        """Zapamiętuje klienta Redis i prefiks kluczy."""
         self.r = client
         self.prefix = prefix
 
     def key(self, *parts) -> str:
+        """Buduje nazwę klucza z prefiksem, rozdzielaną dwukropkami."""
         return ":".join((self.prefix,) + tuple(str(p) for p in parts))
 
 
 class StateStore(_Base):
+    """Przechowuje stan procesu: wartości proste, JSON i hashe."""
     def get(self, key, default=None):
+        """Zwraca wartość klucza albo default."""
         value = self.r.get(self.key(key))
         return default if value is None else value
 
     def set(self, key, value, ttl=None):
+        """Zapisuje wartość, opcjonalnie z TTL w sekundach."""
         name = self.key(key)
         self.r.set(name, value, ex=ttl) if ttl else self.r.set(name, value)
         return value
 
     def delete(self, key):
+        """Usuwa klucz."""
         return self.r.delete(self.key(key))
 
     def incr(self, key, amount=1, ttl=None):
+        """Zwiększa licznik; TTL ustawiany jest przy pierwszym zwiększeniu."""
         name = self.key(key)
         value = self.r.incrby(name, amount)
         if ttl and value == amount:
@@ -37,6 +45,7 @@ class StateStore(_Base):
         return value
 
     def get_json(self, key, default=None):
+        """Zwraca zdekodowany JSON spod klucza albo default."""
         raw = self.get(key)
         if raw is None:
             return default
@@ -46,10 +55,12 @@ class StateStore(_Base):
             return default
 
     def set_json(self, key, value, ttl=None):
+        """Zapisuje wartość jako JSON."""
         return self.set(key, json.dumps(value, default=str), ttl)
 
     # hashe (np. "mem")
     def hset(self, name, key, value, ttl=None):
+        """Zapisuje pole hasha jako JSON; TTL dotyczy całego hasha."""
         full = self.key(name)
         self.r.hset(full, key, json.dumps(value, default=str))
         if ttl:
@@ -57,6 +68,7 @@ class StateStore(_Base):
         return value
 
     def hget(self, name, key, default=None):
+        """Zwraca pole hasha zdekodowane z JSON, a gdy to niemożliwe, wartość surową."""
         raw = self.r.hget(self.key(name), key)
         if raw is None:
             return default
@@ -66,6 +78,7 @@ class StateStore(_Base):
             return raw
 
     def hall(self, name):
+        """Zwraca cały hash ze zdekodowanymi wartościami."""
         raw = self.r.hgetall(self.key(name)) or {}
         result = {}
         for key, value in raw.items():
@@ -81,11 +94,11 @@ class SessionCache(_Base):
 
     def put_many(self, clients: dict, meta: dict | None = None,
                  include_raw: bool = True):
-        """Aktualny snapshot: jeden rekord JSON na aktywną sesję."""
+        """Zapisuje aktualny odczyt sesji i usuwa sesje, których w nim nie ma."""
         key = self.key("cache", "sessions")
         current_ips = set(clients or {})
 
-        # Usuwamy tylko sesje, których nie ma w aktualnym odczycie.
+        # Usuwane są tylko sesje nieobecne w aktualnym odczycie.
         try:
             previous_ips = set(self.r.hkeys(key) or [])
             stale_ips = sorted(previous_ips - current_ips)
@@ -103,7 +116,7 @@ class SessionCache(_Base):
             for ip, client in (clients or {}).items()
         ]
 
-        # Mniejsze pakiety nie blokują Redisa jednym wielkim pipeline.
+        # Zapis w porcjach, aby jeden duży pipeline nie blokował Redisa.
         chunk_size = 1000
         for offset in range(0, len(serialized), chunk_size):
             chunk = serialized[offset:offset + chunk_size]
@@ -128,9 +141,11 @@ class SessionCache(_Base):
         return len(current_ips)
 
     def remove(self, ip):
+        """Usuwa sesję o podanym IP."""
         return self.r.hdel(self.key("cache", "sessions"), str(ip))
 
     def all(self) -> dict:
+        """Zwraca wszystkie sesje jako mapę IP na słownik."""
         raw = self.r.hgetall(self.key("cache", "sessions")) or {}
         result = {}
         for ip, value in raw.items():
@@ -141,6 +156,7 @@ class SessionCache(_Base):
         return result
 
     def get(self, ip):
+        """Zwraca sesję o podanym IP albo None."""
         raw = self.r.hget(self.key("cache", "sessions"), str(ip))
         if raw is None:
             return None
@@ -150,21 +166,26 @@ class SessionCache(_Base):
             return None
 
     def by_login(self, login):
+        """Zwraca sesje podanego loginu."""
         login = str(login).lower()
         return [s for s in self.all().values() if str(s.get("username", "")).lower() == login]
 
     def count(self) -> int:
+        """Zwraca liczbę sesji w cache."""
         return int(self.r.hlen(self.key("cache", "sessions")))
 
     def updated_at(self):
+        """Zwraca czas ostatniego zapisu (epoch) albo None."""
         value = self.r.get(self.key("cache", "sessions_ts"))
         return float(value) if value else None
 
     def age(self):
+        """Zwraca wiek danych w sekundach albo None."""
         ts = self.updated_at()
         return None if ts is None else round(time.time() - ts, 1)
 
     def meta(self) -> dict:
+        """Zwraca metadane ostatniego zapisu."""
         raw = self.r.get(self.key("cache", "sessions_meta"))
         try:
             return json.loads(raw) if raw else {}
@@ -172,6 +193,7 @@ class SessionCache(_Base):
             return {}
 
     def clear(self):
+        """Czyści cache sesji."""
         self.r.delete(self.key("cache", "sessions"))
 
 
@@ -179,6 +201,7 @@ class ActionLog(_Base):
     """Ostatnie akcje (COA/Disconnect) — lista + szczegóły po id."""
 
     def add(self, record: dict, limit: int = 500):
+        """Dopisuje akcję na początek listy i przycina listę do limit pozycji."""
         record = dict(record)
         record.setdefault("ts", time.time())
         record.setdefault("id", f"act{int(record['ts'])}-{uuid4().hex[:6]}")
@@ -187,6 +210,7 @@ class ActionLog(_Base):
         return record
 
     def last(self, limit: int = 50):
+        """Zwraca ostatnie akcje, od najnowszej."""
         items = self.r.lrange(self.key("actions"), 0, int(limit) - 1) or []
         out = []
         for item in items:
@@ -197,20 +221,21 @@ class ActionLog(_Base):
         return out
 
     def get(self, action_id):
+        """Zwraca akcję o podanym id spośród 500 ostatnich albo None."""
         for item in self.last(500):
             if str(item.get("id")) == str(action_id):
                 return item
         return None
 
 class HistoryStore(_Base):
-    """Odczyt historii z SQL.
+    """Odczyt historii sesji z SQL.
 
-        Od tej wersji historia NIE jest zapisywana do `mpagr:hist:*`.
-        Aktualne sesje pozostają w SessionCache, a dane historyczne w tabeli
-        session_history, zapisywanej przez application/history.py.
+    Zapis do tabeli session_history wykonuje application/history.py; bieżące sesje
+    są w SessionCache.
     """
 
     def __init__(self, client, prefix="mpagr", config=None, db=None, **legacy):
+        """Wczytuje ustawienia historii i zapamiętuje dostęp do bazy."""
         super().__init__(client, prefix)
         self.config = dict(config or {})
         self.backend = str(
@@ -224,20 +249,14 @@ class HistoryStore(_Base):
         self.db = db
 
     def sample(self, clients, force=False) -> int:
-        """Zgodność z dotychczasowym interfejsem.
-
-        Nie zapisujemy już próbek do Redisa. Zapis wykonuje osobno
-        application/history.py w PPP.poll_once().
-        """
+        """Nie zapisuje niczego i zwraca 0; metoda zachowana dla zgodności interfejsu."""
         return 0
 
     def series(self, login, since=None, limit=None) -> list:
-        """Seria czasowa loginu z agry.session_history.
+        """Zwraca serię czasową loginu z tabeli agry.session_history.
 
-        Mapowanie tabeli:
-          pppoe_ip -> ip (wymagane przez timeline)
-          ip6_dp   -> ip6dp (wymagane przez timeline)
-          ts DATETIME -> timestamp float
+        Kolumna pppoe_ip jest zwracana jako ip, ip6_dp jako ip6dp, a ts jako znacznik
+        czasu (float).
         """
         if not self.enabled or not login or self.db is None:
             return []

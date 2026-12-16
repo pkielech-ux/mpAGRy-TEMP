@@ -1,11 +1,11 @@
-"""Model sesji PPPoE: dane routera (raw), DB, NAT i predkosci realtime.
+"""Model sesji PPPoE: dane z routera (RAW), z bazy, NAT i prędkości bieżące.
 
-Kierunki ruchu i predkosci:
+Kierunki ruchu i prędkości:
   * NE8000: Down = download/RX, Up = upload/TX,
   * NE8000 realtime: outbound = download, inbound = upload,
   * accel: rx-bytes[-raw] = download/RX, tx-bytes[-raw] = upload/TX.
 
-backfill_from_raw() jest wspolny dla SSH, gNMI i danych odczytanych z cache.
+backfill_from_raw() jest wspólna dla SSH, gNMI i danych odczytanych z cache.
 """
 from __future__ import annotations
 
@@ -174,6 +174,7 @@ def normalize_access_type(value):
     return None
 
 def human_duration(seconds):
+    """Formatuje liczbę sekund jako "[Nd ]HH:MM:SS"."""
     if seconds is None:
         return None
     try:
@@ -194,6 +195,7 @@ def human_duration(seconds):
 
 
 def human_duration_long(seconds):
+    """Formatuje liczbę sekund jako tekst z jednostkami d, h, min, s."""
     if seconds is None:
         return None
     try:
@@ -220,6 +222,7 @@ def human_duration_long(seconds):
 
 
 def human_bytes(value):
+    """Formatuje liczbę bajtów z jednostką binarną."""
     try:
         value = float(value or 0)
     except (TypeError, ValueError):
@@ -233,6 +236,7 @@ def human_bytes(value):
 
 
 def first_int(value):
+    """Zwraca pierwszą liczbę całkowitą z początku wartości albo None."""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -245,6 +249,7 @@ def first_int(value):
 
 
 def kbyte_per_min_to_kbps(value, kbyte_bytes=KILOBYTE_BYTES):
+    """Przelicza kilobajty na minutę na kbit/s."""
     number = first_int(value)
     if number is None:
         return None
@@ -252,6 +257,7 @@ def kbyte_per_min_to_kbps(value, kbyte_bytes=KILOBYTE_BYTES):
 
 
 def clean_value(value):
+    """Usuwa dopisek w nawiasie; dla pustej wartości lub "-" zwraca None."""
     if value is None:
         return None
     text = SUFFIX_RE.sub("", str(value)).strip()
@@ -259,6 +265,7 @@ def clean_value(value):
 
 
 def clean_ip4(value):
+    """Zwraca poprawny adres IPv4 bez maski albo None."""
     value = clean_value(value)
     if not value:
         return None
@@ -272,6 +279,7 @@ def clean_ip4(value):
 
 
 def norm_prefix(value):
+    """Normalizuje prefiks IPv6 (domyślnie /64); dla pustego lub /0 zwraca None."""
     value = clean_value(value)
     if not value:
         return None
@@ -291,6 +299,7 @@ def norm_prefix(value):
 
 
 def iface_vlan(value):
+    """Wyciąga numer VLAN z nazwy interfejsu."""
     if value is None:
         return None
 
@@ -307,7 +316,10 @@ def iface_vlan(value):
 
 
 def parse_bytes_value(value):
-    """Licznik w bajtach; obsluga (hi,lo), dict high/low i jednostek."""
+    """Zwraca licznik w bajtach.
+
+    Obsługuje zapis (hi,lo), słownik high/low i wartości z jednostkami.
+    """
     if value is None:
         return 0
     if isinstance(value, bool):
@@ -367,6 +379,7 @@ def parse_bytes_value(value):
 
 
 def extract_session_id(params):
+    """Wyszukuje identyfikator sesji w parametrach pod znanymi nazwami."""
     if not params:
         return None
     if isinstance(params, str):
@@ -394,6 +407,7 @@ def extract_session_id(params):
 
 
 def parse_time_limit(value):
+    """Zwraca limit czasu sesji w sekundach i jego źródło z nawiasu."""
     if value is None or value == "":
         return None, None
 
@@ -416,6 +430,7 @@ def parse_time_limit(value):
 
 
 def _pick(params, names):
+    """Zwraca pierwszą niepustą wartość spod podanych nazw, bez względu na wielkość liter."""
     if not params:
         return None
     for name in names:
@@ -431,6 +446,7 @@ def _pick(params, names):
 
 
 def _hms_to_seconds(value):
+    """Przelicza "HH:MM:SS" na sekundy albo zwraca None."""
     if value is None:
         return None
     try:
@@ -443,11 +459,12 @@ def _hms_to_seconds(value):
 
 
 def _norm_key(value):
+    """Zwraca klucz złożony tylko z małych liter i cyfr."""
     return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
 
 def _flatten_raw(node, path=()):
-    """Zwraca (sciezka, wartosc_skalar) takze dla list i RAW/slash keys."""
+    """Zwraca pary (ścieżka, wartość) ze słowników, list i kluczy z ukośnikami."""
     if isinstance(node, dict):
         for key, value in node.items():
             key_path = tuple(str(key).split("/"))
@@ -461,7 +478,7 @@ def _flatten_raw(node, path=()):
 
 
 def _canonical_for_path(path):
-    """Najpierw liść, potem koncowki sciezki; bez zgadywania substringow."""
+    """Dopasowuje nazwę kanoniczną po liściu, a potem po końcówkach ścieżki."""
     if not path:
         return None
 
@@ -478,7 +495,7 @@ def _canonical_for_path(path):
 
 
 def _raw_params(raw):
-    """Normalizuje SSH/gNMI/raw slashe do wspolnych nazw parametrow Huawei."""
+    """Sprowadza RAW z SSH i gNMI do wspólnych nazw parametrów Huawei."""
     if not isinstance(raw, dict):
         return {}
 
@@ -492,8 +509,8 @@ def _raw_params(raw):
         original_leaf = _norm_key(path[-1]) if path else ""
         lookup = list(path)
 
-        # RAW moze miec koncowki .../high, .../low albo .../high/high.
-        # Przed rozpoznaniem pola zdejmujemy je ze sciezki.
+        # RAW może mieć końcówki .../high, .../low albo .../high/high,
+        # które przed rozpoznaniem pola są usuwane ze ścieżki.
         while lookup and _norm_key(lookup[-1]) in ("high", "low", "hi", "lo"):
             lookup.pop()
 
@@ -522,6 +539,7 @@ def _raw_params(raw):
 
 @dataclass
 class ClientPPPoE:
+    """Sesja PPPoE z danymi z routera i bazy."""
     id: object = None
     client_id: object = None
     session_id: str | None = None
@@ -568,13 +586,11 @@ class ClientPPPoE:
     collected_at: float | None = None
     seen_at: float | None = None
     def backfill_from_raw(self):
-        """Uzupelnia dane klienta z RAW: SSH i gNMI.
+        """Uzupełnia puste pola klienta danymi z RAW (SSH i gNMI).
 
-        RX = Down bytes (do klienta / download).
-        TX = Up bytes (od klienta / upload).
-
-        Obsluguje klucze kanoniczne, zagniezdzone drzewo gNMI oraz liczniki
-        w postaci '(high,low)', {'high': X, 'low': Y} i zwykle liczby.
+        RX to Down bytes (do klienta), TX to Up bytes (od klienta). Obsługuje klucze
+        kanoniczne, zagnieżdżone drzewo gNMI oraz liczniki w postaci "(high,low)",
+        {"high": X, "low": Y} i zwykłych liczb.
         """
         import re
         import time
@@ -583,19 +599,21 @@ class ClientPPPoE:
         values = {}
 
         def norm(name):
+            """Zwraca klucz złożony tylko z małych liter i cyfr."""
             return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
         def put(canonical, value):
+            """Zapisuje wartość, jeśli nie jest pusta."""
             if value not in (None, "", "-"):
                 values[canonical] = value
 
         def flatten(node):
-            """Splaszcza drzewo, ale zachowuje wlasciciela high/low."""
+            """Spłaszcza drzewo, zachowując nazwę pola z parą high/low."""
             if isinstance(node, dict):
                 for key, value in node.items():
                     if isinstance(value, dict):
                         if "high" in value or "low" in value:
-                            # Przykladowo: ip4-flw-up-st-byt -> caly licznik.
+                            # Na przykład ip4-flw-up-st-byt jako cały licznik.
                             put(norm(key), value)
                         else:
                             flatten(value)
@@ -611,15 +629,14 @@ class ClientPPPoE:
                 for item in node:
                     flatten(item)
 
-        # Najpierw zwykle klucze, potem rekurencyjnie cale drzewo RAW.
+        # Najpierw zwykłe klucze, potem rekurencyjnie całe drzewo RAW.
         for key, value in raw.items():
             if isinstance(value, (dict, list)):
                 flatten(value)
             else:
                 put(norm(str(key).rsplit("/", 1)[-1]), value)
-                # RAW z SSH zawiera juz klucze kanoniczne. Normalizacja zamienialaby
-                # je na 'downbytesnumberhighlow', ktore nie ma aliasu. Przepisujemy
-                # je bezposrednio, zeby liczniki nie byly zerowane.
+                # RAW z SSH ma już klucze kanoniczne; po normalizacji nie pasowałyby do aliasów,
+                # więc są przepisywane bezpośrednio, żeby liczniki nie były zerowane.
             for canonical in (
                     "Up bytes number(high,low)",
                     "Down bytes number(high,low)",
@@ -719,6 +736,7 @@ class ClientPPPoE:
                 put(canonical, values[source])
 
         def counter(value):
+            """Zamienia licznik w dowolnym zapisie na liczbę."""
             if value is None:
                 return 0
 
@@ -747,6 +765,7 @@ class ClientPPPoE:
             return int(match.group(1)) if match else 0
 
         def number(value):
+            """Zwraca liczbę z początku wartości albo None."""
             if value is None or isinstance(value, bool):
                 return None
             if isinstance(value, (int, float)):
@@ -803,11 +822,11 @@ class ClientPPPoE:
                     days * 86400 + hours * 3600 + minutes * 60 + seconds
                 )
 
-            # Liczniki IPv4 + IPv6.
-            # Najpierw odczyt bezposredni z RAW (omija mapowanie aliasow),
-            # a dopiero potem wartosci kanoniczne.
+            # Liczniki IPv4 i IPv6: najpierw bezpośrednio z RAW (z pominięciem aliasów),
+            # potem z wartości kanonicznych.
 
         def direct_counter(raw_name, canonical_name):
+            """Czyta licznik z RAW, a w razie braku spod nazwy kanonicznej."""
             direct = raw.get(raw_name)
             if direct is not None:
                 return counter(direct)
@@ -839,7 +858,7 @@ class ClientPPPoE:
         if self.started is None:
             self.started = self.band != "64/64"
 
-        # Realtime speed oraz limity - ten sam parser co przy SSH.
+        # Prędkości i limity: ten sam parser co przy SSH.
         try:
             self.apply_huawei_params(values)
         except Exception:
@@ -851,6 +870,7 @@ class ClientPPPoE:
         return self
 
     def apply_huawei_params(self, params, kbyte_bytes=KILOBYTE_BYTES):
+        """Ustawia identyfikator sesji, grupę, limity czasu i prędkości z parametrów Huawei."""
         if not params:
             return self
 
@@ -886,6 +906,7 @@ class ClientPPPoE:
         return self
 
     def merge_db(self, other):
+        """Uzupełnia sesję danymi klienta z bazy."""
         if other is None:
             return self
 
@@ -915,6 +936,7 @@ class ClientPPPoE:
         return self
 
     def merge_customer(self, customer):
+        """Dopisuje dane abonenta do sekcji db."""
         if not customer:
             return self
         data = dict(self.db or {})
@@ -923,18 +945,20 @@ class ClientPPPoE:
         return self
 
     def rate(self, family="ipv4", direction="inbound"):
+        """Zwraca prędkość dla rodziny adresów i kierunku."""
         return self.rates.get("%s_%s" % (family, direction))
 
     def rate_download(self, family="ipv4"):
-        """NE8000: outbound = ruch do klienta = download."""
+        """Zwraca prędkość pobierania (na NE8000 outbound)."""
         return self.rate(family, "outbound")
 
     def rate_upload(self, family="ipv4"):
-        """NE8000: inbound = ruch od klienta = upload."""
+        """Zwraca prędkość wysyłania (na NE8000 inbound)."""
         return self.rate(family, "inbound")
 
     @property
     def download_kbps(self):
+        """Zwraca łączną prędkość pobierania IPv4 i IPv6 w kbit/s."""
         ipv4 = self.rate_download("ipv4")
         ipv6 = self.rate_download("ipv6")
         if ipv4 is not None or ipv6 is not None:
@@ -943,6 +967,7 @@ class ClientPPPoE:
 
     @property
     def upload_kbps(self):
+        """Zwraca łączną prędkość wysyłania IPv4 i IPv6 w kbit/s."""
         ipv4 = self.rate_upload("ipv4")
         ipv6 = self.rate_upload("ipv6")
         if ipv4 is not None or ipv6 is not None:
@@ -950,6 +975,7 @@ class ClientPPPoE:
         return int(self.rates.get("total_upload") or 0)
 
     def rate_text(self, family=None):
+        """Zwraca prędkości jako tekst."""
         if family:
             down = self.rate_download(family)
             up = self.rate_upload(family)
@@ -965,7 +991,7 @@ class ClientPPPoE:
         return "-"
 
     def apply_deltas(self, previous, elapsed_seconds):
-        """Ustawia total_download/upload [kbps] z delt dwoch probek."""
+        """Wylicza total_download i total_upload [kbit/s] z różnicy dwóch próbek."""
         try:
             elapsed = float(elapsed_seconds)
         except (TypeError, ValueError):
@@ -1001,6 +1027,7 @@ class ClientPPPoE:
         return self
 
     def band_pair(self):
+        """Rozdziela band na parę (down, up)."""
         if not self.band:
             return None, None
         try:
@@ -1010,12 +1037,14 @@ class ClientPPPoE:
             return None, None
 
     def band_text(self):
+        """Zwraca band jako tekst z jednostką."""
         down, up = self.band_pair()
         if down is None and up is None:
             return "-"
         return "%s/%s kbps" % (down, up)
 
     def db_band(self):
+        """Zwraca band z bazy jako tekst z jednostką."""
         value = (self.db or {}).get("band") or None
         if not value:
             return "-"
@@ -1026,6 +1055,7 @@ class ClientPPPoE:
             return str(value)
 
     def time_limit_text(self):
+        """Zwraca limit czasu sesji jako tekst."""
         if self.time_limit is None:
             return "-"
         text = "%s s = %s" % (
@@ -1037,6 +1067,7 @@ class ClientPPPoE:
         return text
 
     def time_remain_text(self):
+        """Zwraca pozostały czas sesji jako tekst."""
         if self.time_remain is None:
             return "-"
         return "%s s = %s" % (
@@ -1045,20 +1076,24 @@ class ClientPPPoE:
         )
 
     def time_used(self):
+        """Zwraca wykorzystany czas sesji w sekundach albo None."""
         if self.time_limit is None or self.time_remain is None:
             return None
         return max(0, self.time_limit - self.time_remain)
 
     def time_used_text(self):
+        """Zwraca wykorzystany czas sesji jako tekst."""
         used = self.time_used()
         if used is None:
             return "-"
         return "%s s = %s" % (used, human_duration_long(used))
 
     def uptime_human(self):
+        """Zwraca czas trwania sesji w czytelnej postaci."""
         return human_duration(self.uptime)
 
     def connected_at(self):
+        """Zwraca wyliczony czas zestawienia sesji."""
         if not self.uptime:
             return None
         return (
@@ -1066,6 +1101,7 @@ class ClientPPPoE:
         ).strftime("%Y-%m-%d %H:%M:%S")
 
     def nat_active(self):
+        """Zwraca pierwsze aktywne przypisanie NAT444 jako "ip:start-koniec" albo None."""
         active = [item for item in self.nat444 if item.get("active")]
         if not active:
             return None
@@ -1078,6 +1114,7 @@ class ClientPPPoE:
         )
 
     def raw_rows(self):
+        """Zwraca pary [klucz, wartość] z RAW, bez kluczy technicznych."""
         return [
             [key, value]
             for key, value in sorted(self.raw.items())
@@ -1085,6 +1122,7 @@ class ClientPPPoE:
         ]
 
     def to_dict(self, include_raw=True):
+        """Zwraca sesję jako słownik, opcjonalnie bez RAW."""
         data = asdict(self)
         data["uptime_human"] = self.uptime_human()
         data["band"] = self.band
@@ -1097,6 +1135,7 @@ class ClientPPPoE:
 
     @classmethod
     def from_dict(cls, data):
+        """Tworzy sesję ze słownika i uzupełnia ją z RAW."""
         known = set(cls.__dataclass_fields__)
         obj = cls(**{
             key: value
@@ -1106,6 +1145,7 @@ class ClientPPPoE:
         return obj.backfill_from_raw()
 
     def short(self):
+        """Zwraca krótki opis sesji."""
         return "%s@%s band=%s src=%s" % (
             self.username,
             self.pppoe_ip,
@@ -1114,4 +1154,5 @@ class ClientPPPoE:
         )
 
     def __repr__(self):
+        """Zwraca opis sesji do celów diagnostycznych."""
         return "<ClientPPPoE %s>" % self.short()

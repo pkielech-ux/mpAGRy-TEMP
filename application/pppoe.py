@@ -1,8 +1,8 @@
-"""PPPoE: pppoe_watch() - spojnosc sesji na AGRach.
+"""Cykl PPPoE: kontrola spójności sesji na routerach agregacyjnych.
 
- cl_actual = sesje z routerow (gNMI / SSH / telnet accel)
- cl_isas = oczekiwany stan z baz (sqlq_pppoe_*)
- diff = comparator (CoA / Disconnect / ignoruj)
+ cl_actual: sesje z routerów (gNMI, SSH, telnet do accel-ppp),
+ cl_isas: oczekiwany stan z baz (sqlq_pppoe_*),
+ diff: wynik comparatora (CoA, Disconnect lub pominięcie).
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ SOURCE_METHODS = {
 
 
 class PPP:
+    """Cyklicznie porównuje sesje PPPoE z bazą i zleca akcje."""
     def __init__(
         self,
         config,
@@ -40,6 +41,7 @@ class PPP:
         state=None,
         history=None,
     ):
+        """Przyjmuje zależności i wczytuje ustawienia z sekcji pppoe konfiguracji."""
         self.config = config or {}
         self.logger = logger or Logger()
         self.verbose = bool(self.config.get("verbose", False))
@@ -76,19 +78,22 @@ class PPP:
         self._prev = {}
 
     def initialize(self):
+        """Zapisuje w logu start wątku PPPoE."""
         self.logger.display(
             "1v",
-            "PPPoE thread initialize",
+            "inicjalizacja wątku PPPoE",
             "PPPoE",
         )
 
     @staticmethod
     def ip6_network(ip6net):
+        """Normalizuje prefiks IPv6 funkcją norm_prefix."""
         from .client import norm_prefix
         return norm_prefix(ip6net)
 
     @staticmethod
     def date_string_to_seconds(data):
+        """Przelicza czas w formacie "HH:MM:SS" lub "DD.HH:MM:SS" na sekundy."""
         parts = str(data).split(".")
         try:
             days, hours = parts[0], parts[1]
@@ -107,6 +112,7 @@ class PPP:
 
     @staticmethod
     def is_open(ip, port, timeout=5):
+        """Sprawdza, czy port TCP przyjmuje połączenia."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(timeout)
         try:
@@ -120,6 +126,7 @@ class PPP:
         return opened
 
     def read_sessions(self, force=False):
+        """Zwraca sesje z routerów i listę routerów, z których odczyt się nie powiódł."""
         if self.routers is None:
             return {}, ["routers"]
         return self.routers.collect(
@@ -129,6 +136,10 @@ class PPP:
         )
 
     def desired_sessions(self):
+        """Zwraca oczekiwane sesje z baz i listę źródeł, które zawiodły.
+
+        Przy tym samym IP w kilku źródłach obowiązuje źródło późniejsze na liście.
+        """
         cache = self.db.prepare_cache()
         clients = {}
         failed = []
@@ -139,7 +150,7 @@ class PPP:
             if method_name is None:
                 self.logger.display(
                     "e1",
-                    "nieznane zrodlo: %s" % source,
+                    "nieznane źródło: %s" % source,
                     "PPPoE DB",
                 )
                 continue
@@ -173,7 +184,7 @@ class PPP:
                 ):
                     self.logger.display(
                         "e1",
-                        "konflikt %s: %s -> %s (%s wygrywa)"
+                        "konflikt loginów dla %s: %s i %s (użyto wpisu ze źródła %s)"
                         % (
                             ip,
                             clients[ip].username,
@@ -186,12 +197,13 @@ class PPP:
 
         self.logger.display(
             "2v",
-            "zrodla: %s" % counts,
+            "źródła: %s" % counts,
             "PPPoE DB",
         )
         return clients, failed
 
     def poll_once(self, force=False):
+        """Wykonuje jeden cykl: odczyt, porównanie, akcje, zapis do cache i historii."""
         started = time.time()
         if self.db is None or self.comparator is None:
             return {
@@ -218,7 +230,7 @@ class PPP:
         actual, failed_routers = self.read_sessions(force=force)
         if not actual and failed_routers:
             self.last_error = (
-                "brak sesji, routery: %s" % failed_routers
+                "brak sesji; błąd odczytu z routerów: %s" % failed_routers
             )
             self.logger.display(
                 "err",
@@ -241,7 +253,7 @@ class PPP:
                 "PPPoE Watch",
             )
 
-        # Najpierw normalizacja licznikow, potem delty czasowe.
+        # Najpierw normalizacja liczników, potem różnice w czasie.
         self._apply_realtime(actual)
 
         if self.cache is not None:
@@ -290,7 +302,7 @@ class PPP:
         if not allow_missing:
             self.logger.display(
                 "e1",
-                "niepelne dane (routers=%s, db=%s) - bez akcji dla sierot"
+                "niepełne dane (routers=%s, db=%s): sesje bez odpowiednika w bazie nie będą rozłączane"
                 % (failed_routers, failed_sources),
                 "PPPoE Watch",
             )
@@ -367,7 +379,7 @@ class PPP:
             )
             self.logger.display(
                 level,
-                "AKCJA %s@%s ip=%s router=%s -> %s | powod: %s"
+                "AKCJA %s@%s ip=%s router=%s, status: %s, powód: %s"
                 % (
                     action.kind,
                     action.username,
@@ -382,14 +394,14 @@ class PPP:
             if result.get("error") and status != "skipped":
                 self.logger.display(
                     "e2",
-                    " blad: %s" % result["error"],
+                    " błąd: %s" % result["error"],
                     "PPPoE Watch",
                 )
 
         if self.verbose and diff.ignored:
             counts = {}
             for item in diff.ignored:
-                key = item.get("reason") or "bez reguly"
+                key = item.get("reason") or "brak reguły"
                 counts[key] = counts.get(key, 0) + 1
 
             self.logger.display(
@@ -408,14 +420,14 @@ class PPP:
         if self.verbose and diff.missing:
             self.logger.display(
                 "2v",
-                "nieaktywne w cache: %s" % len(diff.missing),
+                "klienci z bazy bez aktywnej sesji: %s" % len(diff.missing),
                 "PPPoE Watch",
             )
 
         if diff.reported_orphans:
             self.logger.display(
                 "2v" if self.verbose else "e3",
-                "osierocone (raport, bez akcji): %s"
+                "sesje bez odpowiednika w bazie (tylko raport): %s"
                 % len(diff.reported_orphans),
                 "PPPoE Watch",
             )
@@ -445,6 +457,7 @@ class PPP:
         }
 
     def _apply_realtime(self, clients):
+        """Wylicza prędkości z różnicy liczników względem poprzedniego odczytu."""
         now = time.time()
 
         for ip, client in clients.items():
@@ -470,15 +483,16 @@ class PPP:
 
 
     def pppoe_watch(self):
+        """Uruchamia pętlę cykli do czasu wywołania stop()."""
         self.initialize()
         self.logger.display(
             "1v",
-            "PPPoE WATCH started",
+            "uruchomiono PPPoE Watch",
             "PPPoE Watch",
         )
         self.logger.display(
             "iv",
-            "sleep on %s s" % self.watch_interval,
+            "interwał cyklu: %s s" % self.watch_interval,
             "PPPoE Watch",
         )
         time.sleep(min(self.watch_interval, 5))
@@ -490,13 +504,13 @@ class PPP:
             if Mem.blocked():
                 self.logger.display(
                     "e1",
-                    "system LOCKED (mem.blocked)",
+                    "system zablokowany (mem.blocked), cykl pominięty",
                     "PPPoE Watch",
                 )
             elif load[1] > 12.0:
                 self.logger.display(
                     "iv",
-                    "TOO HIGH LOAD: %s" % load[1],
+                    "zbyt wysokie obciążenie (%s), cykl pominięty" % load[1],
                     "PPPoE Watch",
                 )
             else:
@@ -513,4 +527,5 @@ class PPP:
             self._stop.wait(self.watch_interval)
 
     def stop(self):
+        """Zatrzymuje pętlę pppoe_watch()."""
         self._stop.set()

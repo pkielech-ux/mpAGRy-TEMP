@@ -1,6 +1,6 @@
-"""Tabele UTF-8/ASCII z ramkami, kolorami i dopasowaniem do szerokosci terminala.
+"""Tabele tekstowe z ramkami, kolorami i dopasowaniem do szerokości terminala.
 
-Wyglad:
+Przykład:
   2026-10-29 13:36:00  ::  Routery
   ┌────────┬──────────────────────┬───────┬───────┐
   │ router │        adres         │ stan  │ sesje │
@@ -10,11 +10,11 @@ Wyglad:
   │ SUM    │                      │       │   312 │
   └────────┴──────────────────────┴───────┴───────┘
 
-Sterowanie:
+Ustawienia:
   MPAGR_ASCII=1        ramki ASCII (+-|) zamiast Unicode
-  MPAGR_NO_COLOR=1     bez ANSI
-  MPAGR_COLOR=1        wymus kolory (np. do potoku)
-  set_color_override() / set_width_override() - uzywane przez serwer SSH
+  MPAGR_NO_COLOR=1     bez kolorów ANSI
+  MPAGR_COLOR=1        kolory także poza terminalem (np. w potoku)
+  set_color_override() i set_width_override() są używane przez serwer SSH.
 """
 from __future__ import annotations
 
@@ -43,18 +43,18 @@ C_TITLE = "\033[1;37m"
 _OVERRIDE = {"color": None, "width": None}
 
 
-# ------------------------------------------------------------------ sterowanie
 def set_color_override(value):
-    """True/False = wymus; None = automatycznie (tty)."""
+    """Wymusza włączenie lub wyłączenie kolorów; None przywraca wykrywanie."""
     _OVERRIDE["color"] = value
 
 
 def set_width_override(value):
-    """Szerokosc terminala (np. z PTY klienta SSH); None = auto."""
+    """Ustawia szerokość terminala (np. z PTY klienta SSH); None przywraca wykrywanie."""
     _OVERRIDE["width"] = int(value) if value else None
 
 
 def color_enabled() -> bool:
+    """Sprawdza, czy używać kolorów."""
     if _OVERRIDE["color"] is not None:
         return bool(_OVERRIDE["color"])
     if os.environ.get("MPAGR_NO_COLOR", "").strip().lower() in ("1", "true", "yes"):
@@ -68,6 +68,7 @@ def color_enabled() -> bool:
 
 
 def terminal_width(default: int = 120) -> int:
+    """Zwraca szerokość terminala w znakach."""
     if _OVERRIDE["width"]:
         return int(_OVERRIDE["width"])
     try:
@@ -76,8 +77,8 @@ def terminal_width(default: int = 120) -> int:
         return default
 
 
-# ------------------------------------------------------------------ pomocnicze
 def clean(value) -> str:
+    """Zamienia wartość komórki na napis."""
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -86,10 +87,12 @@ def clean(value) -> str:
 
 
 def visible_len(text) -> int:
+    """Zwraca długość tekstu bez kodów ANSI."""
     return len(ANSI_RE.sub("", str(text)))
 
 
 def clip(text, width: int) -> str:
+    """Przycina tekst do szerokości; usuwa kody ANSI."""
     text = str(text)
     if width <= 0:
         return ""
@@ -100,6 +103,7 @@ def clip(text, width: int) -> str:
 
 
 def _pad(text, width: int, align: str) -> str:
+    """Przycina i wyrównuje tekst w komórce."""
     text = clip(text, width)
     space = width - len(text)
     if space <= 0:
@@ -113,16 +117,16 @@ def _pad(text, width: int, align: str) -> str:
 
 
 def _cells(row, columns):
+    """Zamienia wiersz (słownik lub sekwencję) na listę napisów."""
     if isinstance(row, dict):
         return [clean(row.get(col)) for col in columns]
     return [clean(value) for value in row]
 
 
-# ------------------------------------------------------------------ render
 def render(columns, rows, align=None, footer=None, title=None, width=None,
            max_col=None, header_align="c", empty="brak danych", colors=None,
            zebra=False) -> str:
-    """Zwraca gotowa tabele (wielowierszowy tekst)."""
+    """Zwraca tabelę jako tekst wielowierszowy."""
     columns = [str(c) for c in columns]
     count = len(columns)
 
@@ -166,14 +170,17 @@ def render(columns, rows, align=None, footer=None, title=None, width=None,
         widths[index] -= 1
 
     def paint(text, code):
+        """Koloruje tekst, gdy kolory są włączone."""
         return ("%s%s%s" % (code, text, C_RESET)) if (use_color and code) else text
 
     def border(left, mid, right):
+        """Buduje poziomą linię ramki."""
         return paint(left + mid.join(BOX["h"] * (w + 2) for w in widths) + right, C_BORDER)
 
     sep = paint(BOX["v"], C_BORDER)
 
     def line(values, aligns_, color=None):
+        """Buduje wiersz tabeli."""
         parts = [_pad(v, w, a) for v, w, a in zip(values, widths, aligns_)]
         if color:
             parts = [paint(p, color) for p in parts]
@@ -204,17 +211,20 @@ def render(columns, rows, align=None, footer=None, title=None, width=None,
 
 
 def render_kv(title, items, width=None, colors=None) -> str:
+    """Zwraca tabelę par parametr-wartość."""
     return render(["parametr", "wartość"], list(items or []), title=title,
                   width=width, header_align="l", colors=colors)
 
 
 def banner(lines, width=None, colors=None) -> str:
+    """Zwraca linie tekstu w ramce."""
     lines = [clean(line) for line in (lines or []) if clean(line)]
     total = width or terminal_width()
     inner = min(max([visible_len(line) for line in lines] + [20]), max(20, total - 4))
     use_color = color_enabled() if colors is None else bool(colors)
 
     def paint(text, code):
+        """Koloruje tekst, gdy kolory są włączone."""
         return ("%s%s%s" % (code, text, C_RESET)) if (use_color and code) else text
 
     top = paint(BOX["tl"] + BOX["h"] * (inner + 2) + BOX["tr"], C_BORDER)
@@ -225,6 +235,7 @@ def banner(lines, width=None, colors=None) -> str:
 
 
 def bar(value, maximum, width=24, char="█", empty_char="░") -> str:
+    """Zwraca pasek postępu o zadanej szerokości."""
     try:
         ratio = 0.0 if not maximum else max(0.0, min(1.0, float(value) / float(maximum)))
     except (TypeError, ValueError, ZeroDivisionError):
@@ -234,6 +245,7 @@ def bar(value, maximum, width=24, char="█", empty_char="░") -> str:
 
 
 def flatten(data, prefix="") -> list:
+    """Spłaszcza zagnieżdżony słownik do listy par z kluczami z kropkami."""
     rows = []
     for key, value in (data or {}).items():
         name = "%s%s" % (prefix, key)
