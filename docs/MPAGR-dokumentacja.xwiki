@@ -688,6 +688,8 @@ Pola ##api.keys[]##: ##id##, ##key##, ##sha256##, ##description##, ##team##, ##r
 
 Klucze konsoli web: ##sessions_limit## (50) - ile sesji pokazuje lista, ##sessions_sort## (##uptime##; także ##login##, ##ip##, ##router##, ##band##, ##client_id##), ##sessions_direction## (##asc##; dla ##uptime## oznacza od najnowszych), ##stats_cache_seconds## (30) - statystyki są liczone najwyżej raz na tyle sekund, a nieco starszy wynik jest pokazywany od razu i przeliczany w tle; ##0## wyłącza pamięć.
 
+Lista sesji w konsoli web jest dzielona na strony po ##sessions_limit## (lub wartość wybraną w polu "pokaż"). Kliknięcie nagłówka kolumny sortuje wszystkie znalezione sesje, ponowne kliknięcie odwraca kierunek; sesje bez wartości są na końcu. API ##/diag/sessions## przyjmuje ##page## i zwraca ##page##, ##pages## oraz ##offset##; sortować można po ##login##, ##ip##, ##pppoe_ip6##, ##pppoe_ip6_dp##, ##user_group##, ##iface##, ##band##, ##uptime##, ##router##, ##client_id##, ##state##. API ##/diag/client## dla aktywnej sesji zwraca dodatkowo ##cards## - te same dane w postaci liczbowej, z której konsola buduje kartę klienta.
+
 === 10.11 ##radius## ===
 
 |=Parametr|=Domyslnie|=Opis
@@ -866,7 +868,7 @@ Auth: ##X-API-Key## albo ##Authorization: Bearer##, albo ciasteczko sesji (web).
 |GET|##/sessions##|read|router, login, ip, include_raw, limit
 |GET|##/sessions/~{ip~}##|read|jedna sesja
 |GET|##/diag/stats##|read|statystyki
-|GET|##/diag/sessions##|read|field, match, router, limit
+|GET|##/diag/sessions##|read|field, match, router, limit, page, sort, direction, include_raw
 |GET|##/diag/client/~{ident~}##|read|days, include_raw, history
 |GET|##/diag/history/~{ident~}##|read|radacct
 |GET|##/diag/timeline/~{ident~}##|read|oś czasu

@@ -1037,54 +1037,73 @@ class Diagnostics:
 
     @staticmethod
     def _sort_value(session, field):
-        """Zwraca klucz sortowania sesji."""
+        """Zwraca klucz sortowania sesji; None oznacza brak wartości."""
         if field == "uptime":
-            seconds = _hms_to_seconds(session.get("uptime"))
-            return -1 if seconds is None else seconds
+            return _hms_to_seconds(session.get("uptime"))
         if field in ("ip", "pppoe_ip"):
             try:
                 return int(ipaddress.ip_address(session.get("pppoe_ip")))
             except (ValueError, TypeError):
-                return 0
+                return None
+        if field in ("pppoe_ip6", "pppoe_ip6_dp"):
+            try:
+                network = ipaddress.ip_network(str(session.get(field)), strict=False)
+            except (ValueError, TypeError):
+                return None
+            return int(network.network_address), network.prefixlen
         if field in ("client", "client_id"):
             try:
-                return int(session.get("client_id") or 0)
+                return int(session.get("client_id"))
             except (TypeError, ValueError):
-                return 0
+                return None
         if field == "band":
-            return str(session.get("band") or "")
-        if field == "router":
-            return str(session.get("router") or "")
+            try:
+                down, up = str(session.get("band")).split("/")[:2]
+                return float(down), float(up)
+            except (ValueError, TypeError):
+                return None
         if field == "login":
-            return str(session.get("username") or "").lower()
-        return str(session.get(field) or "").lower()
+            field = "username"
+        text = str(session.get(field) or "").strip().lower()
+        if not text or text == "-":
+            return None
+        # Liczby porównywane jako liczby: VE0/1/0.2 przed VE0/1/0.10.
+        return tuple(int(part) if part.isdigit() else part
+                     for part in re.split(r"(\d+)", text))
+
+    def _sort_sessions(self, sessions, field, descending):
+        """Sortuje sesje; te bez wartości w polu są na końcu w obu kierunkach."""
+        keyed, empty = [], []
+        for session in sessions:
+            key = self._sort_value(session, field)
+            if key is None:
+                empty.append(session)
+            else:
+                keyed.append((key, session))
+        keyed.sort(key=lambda item: item[0], reverse=descending)
+        return [session for _, session in keyed] + empty
 
     def show(self, field="login", match="", router=None, limit=200,
-             sort="uptime", direction="desc", include_raw=True):
+             sort="uptime", direction="desc", include_raw=True, page=1):
         """Buduje listę sesji spełniających kryterium."""
         router_resolved = self.router_name(router)
         sessions = self._match(field, match, router_resolved or router)
 
         allowed_sort = {
-            "uptime", "login", "ip", "pppoe_ip", "router", "band",
-            "client", "client_id", "state", "iface",
+            "uptime", "login", "ip", "pppoe_ip", "pppoe_ip6", "pppoe_ip6_dp",
+            "router", "band", "client", "client_id", "state", "iface", "user_group",
         }
         if sort not in allowed_sort:
             sort = "uptime"
         direction = "asc" if str(direction).lower() == "asc" else "desc"
-        sessions.sort(
-            key=lambda session: self._sort_value(session, sort),
-            reverse=direction == "desc",
-        )
-        if sort == "uptime" and direction == "asc":
-            # Sesje o nieznanym czasie trwania nie udają najnowszych.
-            sessions.sort(
-                key=lambda session: self._sort_value(session, sort) < 0)
+        sessions = self._sort_sessions(sessions, sort, direction == "desc")
 
-        limit = max(1, min(int(limit or 200), 5000)
-        )
+        limit = max(1, min(int(limit or 200), 5000))
+        pages = max(1, (len(sessions) + limit - 1) // limit)
+        page = max(1, min(int(page or 1), pages))
+        offset = (page - 1) * limit
         returned = []
-        for session in sessions[:limit]:
+        for session in sessions[offset:offset + limit]:
             session = dict(session)
             session["marks"] = self._marks(self._to_client(session))
             if not include_raw:
@@ -1115,6 +1134,9 @@ class Diagnostics:
             "count": len(sessions),
             "returned": len(returned),
             "limit": limit,
+            "page": page,
+            "pages": pages,
+            "offset": offset,
             "sort": sort,
             "direction": direction,
             "kv": [],
@@ -1242,6 +1264,91 @@ class Diagnostics:
             ("adres", customer.get("address")),
             ("ID", customer.get("id")),
         ])
+
+    @staticmethod
+    def _client_card(client, marks, uptime, connected_at, nat_active, customer):
+        """Zwraca dane sesji w postaci dla karty klienta (liczby zamiast tekstów)."""
+        db = getattr(client, "db", None) or {}
+        released = getattr(client, "ipv6_released", None) or {}
+        rates = getattr(client, "rates", None) or {}
+
+        def pair(band):
+            try:
+                down, up = str(band).split("/")[:2]
+                return [int(float(down)), int(float(up))]
+            except (ValueError, TypeError):
+                return None
+
+        def speed(family):
+            down = rates.get("%s_outbound" % family)
+            up = rates.get("%s_inbound" % family)
+            return None if down is None and up is None else [down or 0, up or 0]
+
+        total = None
+        if rates:
+            total = [getattr(client, "download_kbps", 0),
+                     getattr(client, "upload_kbps", 0)]
+
+        prefixes = []
+        for key, attr, label in (("ndra", "pppoe_ip6", "IPv6 ND /64"),
+                                 ("pd", "pppoe_ip6_dp", "IPv6 PD")):
+            prefixes.append({
+                "label": label,
+                "used": getattr(client, attr, None),
+                "db": db.get(attr),
+                "released": released.get(key),
+                "mark": next((mark for mark in marks if mark["code"].startswith("ipv6_")
+                              and mark["code"].endswith("_%s" % key)), None),
+            })
+
+        limit = getattr(client, "time_limit", None)
+        remain = getattr(client, "time_remain", None)
+        time_limit = None
+        if any(isinstance(value, int) and value >= UNLIMITED_TIME
+               for value in (limit, remain)):
+            time_limit = {"unlimited": True}
+        elif limit is not None or remain is not None:
+            used = (max(0, limit - remain)
+                    if limit is not None and remain is not None else None)
+            time_limit = {
+                "unlimited": False, "limit": limit, "remain": remain, "used": used,
+                "limit_text": _human_duration(limit),
+                "remain_text": _human_duration(remain),
+                "used_text": _human_duration(used),
+            }
+
+        blocked = next((mark for mark in marks if mark["code"] == "blocked"), None)
+        nat1n = next((row.get("external_ip") for row in getattr(client, "nat1n", None) or []
+                      if row.get("active")), None)
+        return {
+            "login": client.username,
+            "ip": client.pppoe_ip,
+            "mac": getattr(client, "mac", None),
+            "client_id": getattr(client, "client_id", None),
+            "user_group": getattr(client, "user_group", None),
+            "router": getattr(client, "router", None),
+            "interface": _parent_interface(client),
+            "state": getattr(client, "state", None),
+            "started": getattr(client, "started", None),
+            "blocked": blocked,
+            "uptime": uptime,
+            "connected_at": str(connected_at).replace("T", " ") if connected_at else None,
+            "band": pair(getattr(client, "band", None)),
+            "band_db": pair(db.get("band")),
+            "rate": total,
+            "rate_ipv4": speed("ipv4"),
+            "rate_ipv6": speed("ipv6"),
+            # RX to ruch pobrany przez klienta, TX - wysłany.
+            "rx_bytes": getattr(client, "rx_bytes", 0) or 0,
+            "tx_bytes": getattr(client, "tx_bytes", 0) or 0,
+            "rx_pkts": getattr(client, "rx_pkts", 0) or 0,
+            "tx_pkts": getattr(client, "tx_pkts", 0) or 0,
+            "ipv6": prefixes,
+            "nat444": nat_active,
+            "nat1n": nat1n,
+            "time_limit": time_limit,
+            "customer": customer,
+        }
 
     def client(self, ident, days=None, include_raw=False, history=None):
         """Buduje pełną diagnostykę abonenta."""
@@ -1433,6 +1540,13 @@ class Diagnostics:
 
             if customer:
                 result["kv"].append(self._customer_block(customer))
+
+            result.setdefault("cards", []).append(self._client_card(
+                client, marks,
+                uptime=None if uptime is None else _human_duration(uptime),
+                connected_at=connected_at, nat_active=nat_active,
+                customer=self._customer_block(customer)["items"] if customer else None,
+            ))
 
             if hist:
                 result["tables"].append(

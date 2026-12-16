@@ -335,6 +335,7 @@ def create_app(app_ctx) -> FastAPI:
         sort: str = "uptime",
         direction: str = "desc",
         include_raw: bool = True,
+        page: int = Query(1, ge=1),
     ):
         """Wyszukuje sesje według pola i frazy."""
         if 0 < len(match.strip()) < 2:
@@ -351,6 +352,7 @@ def create_app(app_ctx) -> FastAPI:
                 sort=sort,
                 direction=direction,
                 include_raw=include_raw,
+                page=page,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))

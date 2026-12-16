@@ -212,6 +212,38 @@ button.chip.sel{color:var(--fg);border-color:var(--acc);background:#10233f}
 .hs{margin-right:2px}
 .loader{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:40;display:flex;flex-direction:column;align-items:center;gap:12px;padding:22px 30px;border:1px solid var(--bd);border-radius:12px;background:rgba(22,27,34,.94);box-shadow:0 10px 40px rgba(0,0,0,.5);color:var(--dim);pointer-events:none;opacity:0;animation:loader-in .2s ease .15s forwards}
 .loader i{width:44px;height:44px;border-radius:50%;border:4px solid #21304a;border-top-color:var(--acc);animation:loader-spin .8s linear infinite}
+th.sort{cursor:pointer;user-select:none;white-space:nowrap}
+th.sort:hover{color:var(--fg)}
+th.sort i{font-style:normal;display:inline-block;width:11px;text-align:center;opacity:.35}
+th.sort.on{color:var(--acc)}th.sort.on i{opacity:1}
+.pager{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:6px 0}
+.pager button{min-width:30px}
+.pager .info{color:var(--dim);font-size:12px;margin-right:8px}
+.chead{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border:1px solid var(--bd);border-left:4px solid var(--ok);border-radius:8px;background:#0b0e13;padding:12px 16px;margin:10px 0}
+.chead.blocked{border-left-color:var(--err);background:#1d0f11}
+.chead.offline{border-left-color:var(--dim)}
+.chead .login{font-size:18px;font-weight:700;overflow-wrap:anywhere}
+.chead .meta{color:var(--dim);font-size:12px}.chead .meta b{color:var(--fg);font-weight:600}
+.ccards{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;margin:10px 0}
+.ccard{border:1px solid var(--bd);border-radius:8px;background:#0b0e13;padding:12px 14px;min-width:0}
+.ccard h4{margin:0 0 8px;color:var(--acc);font-size:11px;text-transform:uppercase;letter-spacing:.08em}
+.fields{display:grid;grid-template-columns:minmax(90px,max-content) minmax(0,1fr);gap:4px 14px;margin:0}
+.fields dt{color:var(--dim)}.fields dd{margin:0;overflow-wrap:anywhere}
+.bignum{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bignum>div{border:1px solid #21262d;border-radius:6px;padding:8px 10px;min-width:0}
+.bignum .k{color:var(--dim);font-size:11px}
+.bignum .v{font-size:20px;font-weight:700;white-space:nowrap}
+.bignum .s{color:var(--dim);font-size:11px}
+.bignum .down .v,.down-c{color:var(--acc)}.bignum .up .v,.up-c{color:#a371f7}
+.meter{height:6px;background:#21262d;border-radius:3px;overflow:hidden;margin:6px 0 2px}
+.meter i{display:block;height:6px;background:var(--acc);border-radius:3px}
+.meter.u i{background:#a371f7}.meter.t i{background:#238636}
+.speedline{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.speedline .band{font-size:17px;font-weight:700}
+.tag{display:inline-block;border:1px solid var(--bd);border-radius:999px;padding:0 8px;font-size:11px;white-space:nowrap}
+.tag.ok{border-color:#238636;color:var(--ok)}.tag.diff{border-color:var(--warn);color:var(--warn)}
+.fields .mark{margin-left:6px}
+@media(max-width:800px){.ccards{grid-template-columns:1fr}}
 @keyframes loader-spin{to{transform:rotate(360deg)}}
 @keyframes loader-in{to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.loader i{animation-duration:2.4s}}
@@ -875,6 +907,8 @@ function drawTimeline(data,el){
 }
 
 /* Widoki */
+/* klucz sortowania w API, gdy inny niż nazwa pola */
+const SORT_KEYS={username:'login',pppoe_ip:'ip',uptime_human:'uptime'};
 const SESS_COLS=[['username','login'],['pppoe_ip','ip'],['pppoe_ip6','ip6 /64'],
   ['pppoe_ip6_dp','ip6 PD'],['user_group','User-Group'],['iface','iface'],['band','prędkość'],
   ['uptime_human','uptime'],['router','router'],['client_id','client_id'],['state','state']];
@@ -915,15 +949,6 @@ const views={
           <select id="n">${options([[10,10],[50,50],[100,100],[200,200],[500,500],[1000,1000]],window._ui.sessions_limit)}</select>
         </label>
 
-        <label class="dim">sortuj
-          <select id="sort">${options([['uptime','uptime'],['login','login'],['ip','IP'],
-            ['router','router'],['band','prędkość'],['client_id','client_id']],window._ui.sessions_sort)}</select>
-        </label>
-
-        <label class="dim">kierunek
-          <select id="direction">${options([['asc','rosnąco'],['desc','malejąco']],window._ui.sessions_direction)}</select>
-        </label>
-
         <label class="dim">
           <input type="checkbox" id="auto"> auto 10 s
         </label>
@@ -931,8 +956,6 @@ const views={
       </form>
 
       <div class="acts">
-        <button type="button" class="ghost" id="shortest">najkrótszy uptime</button>
-        <button type="button" class="ghost" id="longest">najdłuższy uptime</button>
         <button type="button" class="ghost" id="select-visible">zaznacz widoczne</button>
         <button type="button" class="ghost" id="select-none">odznacz</button>
         <button type="button" class="danger" id="bulk" disabled>
@@ -947,22 +970,9 @@ const views={
       if(node) node[event]=handler;
     };
 
-    bind('#fsess','onsubmit',runShow);
-    bind('#n','onchange',()=>runShow(null));
-    bind('#sort','onchange',()=>runShow(null));
-    bind('#direction','onchange',()=>runShow(null));
-
-    bind('#shortest','onclick',()=>{
-      $('#sort').value='uptime';
-      $('#direction').value='asc';
-      runShow(null);
-    });
-
-    bind('#longest','onclick',()=>{
-      $('#sort').value='uptime';
-      $('#direction').value='desc';
-      runShow(null);
-    });
+    window._sess={page:1,sort:window._ui.sessions_sort,direction:window._ui.sessions_direction};
+    bind('#fsess','onsubmit',ev=>{window._sess.page=1;return runShow(ev);});
+    bind('#n','onchange',()=>{window._sess.page=1;runShow(null);});
 
     bind('#select-visible','onclick',()=>{
       document.querySelectorAll('.chk').forEach(c=>{c.checked=true;});
@@ -995,7 +1005,7 @@ const views={
     el.innerHTML=`<form id="fcli"><input id="id" placeholder="IP lub login" size="34" required>
       <label class="dim">dni <input id="d" type="number" value="7" min="1" max="120" style="width:74px"></label>
       <label class="dim"><input id="raw" type="checkbox"> RAW z routera</label>
-      <button class="go">pokaż</button></form><div id="out"></div><div id="act"></div><div id="gr"></div>`;
+      <button class="go">pokaż</button></form><div id="out"></div><div id="gr"></div>`;
     $('#fcli').onsubmit=runClient;
   },
 
@@ -1090,6 +1100,29 @@ const views={
 
 
 };
+function sortHeader(c){
+  const key=SORT_KEYS[c[0]]||c[0], on=window._sess.sort===key;
+  const arrow=on?(window._sess.direction==='asc'?'▲':'▼'):'↕';
+  /* "asc" dla uptime to od najnowszych sesji */
+  const hint=key==='uptime'?'sortuj po czasie trwania (▲ od najnowszych)':'sortuj';
+  return `<th class="sort${on?' on':''}" data-sort="${key}" title="${hint}">${esc(c[1])} <i>${arrow}</i></th>`;
+}
+
+function pagerHtml(d,returned){
+  const page=d.page||1, pages=d.pages||1, first=(d.offset||0)+1;
+  let html=`<div class="pager"><span class="info">${returned?first+'–'+(first+returned-1):0} z ${d.count}</span>`;
+  if(pages>1){
+    const nums=[...new Set([1,page-2,page-1,page,page+1,page+2,pages])]
+      .filter(n=>n>=1&&n<=pages).sort((a,b)=>a-b);
+    const btn=(n,label,off,title)=>`<button type="button" class="ghost tiny${n===page&&!title?' sel':''}" data-page="${n}"${off?' disabled':''}${title?' title="'+title+'"':''}>${label}</button>`;
+    html+=btn(page-1,'‹',page<=1,'poprzednia strona');
+    let last=0;
+    nums.forEach(n=>{ if(n-last>1) html+='<span class="dim">…</span>'; html+=btn(n,n); last=n; });
+    html+=btn(page+1,'›',page>=pages,'następna strona');
+  }
+  return html+'</div>';
+}
+
 async function runShow(ev){
   if(ev&&ev.preventDefault) ev.preventDefault();
 
@@ -1100,8 +1133,9 @@ async function runShow(ev){
     field:$('#f')?$('#f').value:'login',
     match:$('#m')?$('#m').value:'',
     limit:$('#n')?$('#n').value:window._ui.sessions_limit,
-    sort:$('#sort')?$('#sort').value:window._ui.sessions_sort,
-    direction:$('#direction')?$('#direction').value:window._ui.sessions_direction,
+    sort:window._sess.sort,
+    direction:window._sess.direction,
+    page:window._sess.page,
     include_raw:'false'
   };
 
@@ -1116,16 +1150,16 @@ async function runShow(ev){
     out.insertAdjacentHTML('afterbegin',loader('ładowanie sesji…'));
   }
 
+  const seq=window._sessSeq=(window._sessSeq||0)+1;
   try{
     const d=await api('/diag/sessions?'+q.toString());
+    if(seq!==window._sessSeq) return false;   /* jest nowsze zapytanie */
+    window._sess.page=d.page||1;
     const checked=new Set(selectedLogins());
     const rows=d.rows||[];
     const returned=d.returned===undefined?rows.length:d.returned;
 
-    out.innerHTML=
-      `<h3>sesje — ${returned} z ${d.count}</h3>`+
-      `<p class="dim">sortowanie: ${esc(d.sort)} ${esc(d.direction)} · `+
-      `limit: ${esc(d.limit)}</p>`;
+    out.innerHTML=`<h3>sesje — ${d.count}</h3>`+pagerHtml(d,returned);
 
     (d.notes||[]).forEach(n=>{
       out.insertAdjacentHTML(
@@ -1144,7 +1178,7 @@ async function runShow(ev){
     let html=
       '<table><thead><tr>'+
       '<th class="c"><input type="checkbox" id="chkall"></th>'+
-      SESS_COLS.map(c=>`<th>${esc(c[1])}</th>`).join('')+
+      SESS_COLS.map(c=>sortHeader(c)).join('')+
       '<th class="c">akcje</th></tr></thead><tbody>';
 
     rows.forEach(r=>{
@@ -1176,7 +1210,19 @@ async function runShow(ev){
         `${ICON.time}</button></div></td></tr>`;
     });
 
-    out.insertAdjacentHTML('beforeend',html+'</tbody></table>');
+    out.insertAdjacentHTML('beforeend',html+'</tbody></table>'+pagerHtml(d,returned));
+
+    out.querySelectorAll('[data-page]').forEach(b=>{
+      b.onclick=()=>{ window._sess.page=+b.dataset.page; runShow(null); };
+    });
+    out.querySelectorAll('[data-sort]').forEach(th=>{
+      th.onclick=()=>{
+        const s=window._sess, key=th.dataset.sort;
+        if(s.sort===key) s.direction=s.direction==='asc'?'desc':'asc';
+        else{ s.sort=key; s.direction='asc'; }
+        s.page=1; runShow(null);
+      };
+    });
 
     const all=$('#chkall');
     if(all){
@@ -1276,6 +1322,111 @@ async function loadGrafana(login, range){
   }
 }
 
+const card=(title,body)=>`<section class="ccard"><h4>${esc(title)}</h4>${body}</section>`;
+const fields=rows=>'<dl class="fields">'+rows.filter(Boolean).map(r=>`<dt>${esc(r[0])}</dt><dd>${r[1]}</dd>`).join('')+'</dl>';
+const text=v=>(v===null||v===undefined||v===''||v==='-')?'<span class="dim">—</span>':esc(v);
+const speedHtml=(pair,blocked)=>pair?bandHtml(pair[0]+'/'+pair[1],blocked):'<span class="dim">—</span>';
+
+function meter(value,max,cls){
+  if(!max) return '';
+  const pct=Math.min(100,100*value/max);
+  return `<div class="meter ${cls||''}"><i style="width:${pct.toFixed(1)}%"></i></div>`;
+}
+
+function speedCard(c){
+  const blocked=!!c.blocked, same=c.band&&c.band_db&&c.band[0]===c.band_db[0]&&c.band[1]===c.band_db[1];
+  let line='<div class="speedline">';
+  if(same) line+=speedHtml(c.band,blocked)+'<span class="tag ok" title="router i baza mają tę samą prędkość">✓ zgodne z bazą</span>';
+  else if(c.band&&c.band_db) line+='<span class="dim">router</span>'+speedHtml(c.band,blocked)+
+    '<span class="dim">baza</span>'+speedHtml(c.band_db,blocked)+'<span class="tag diff">≠ różni się od bazy</span>';
+  else if(c.band) line+=speedHtml(c.band,blocked)+'<span class="tag">brak w bazie</span>';
+  else line+='<span class="dim">router nie podaje prędkości</span>'+(c.band_db?' <span class="dim">baza</span>'+speedHtml(c.band_db,blocked):'');
+  line+='</div>';
+  const now=(dir,i,cls,label)=>{
+    const value=c.rate?c.rate[i]:null, max=c.band?c.band[i]:0;
+    const share=!c.rate||!max?'':(value>1.1*max?'powyżej limitu '+fmtKbps(max):Math.round(100*value/max)+'% z '+fmtKbps(max));
+    return `<div class="${dir}"><div class="k">${label}</div><div class="v">${c.rate?fmtKbps(value)+'bit/s':'—'}</div>`+
+      meter(value||0,c.rate?max:0,cls)+`<div class="s">${share}</div></div>`;
+  };
+  let html=line+'<div class="bignum">'+now('down',0,'','↓ teraz pobiera')+now('up',1,'u','↑ teraz wysyła')+'</div>';
+  if(c.rate_ipv4||c.rate_ipv6){
+    const part=(label,p)=>p?[label,`<span class="down-c">↓${fmtKbps(p[0])}</span> <span class="up-c">↑${fmtKbps(p[1])}</span>`]:null;
+    html+='<div style="margin-top:8px">'+fields([part('IPv4',c.rate_ipv4),part('IPv6',c.rate_ipv6)])+'</div>';
+  }
+  return card('Prędkość',html);
+}
+
+function trafficCard(c){
+  const sum=c.rx_bytes+c.tx_bytes;
+  const box=(dir,label,bytes,pkts)=>`<div class="${dir}"><div class="k">${label}</div>`+
+    `<div class="v">${fmtBytes(bytes)}</div><div class="s">${Number(pkts).toLocaleString('pl-PL')} pakietów</div></div>`;
+  const share=sum?`<div class="meter" style="background:#a371f7" title="udział pobierania i wysyłania">`+
+    `<i style="width:${(100*c.rx_bytes/sum).toFixed(1)}%"></i></div>`:'';
+  return card('Transfer w sesji','<div class="bignum">'+box('down','↓ pobrane',c.rx_bytes,c.rx_pkts)+
+    box('up','↑ wysłane',c.tx_bytes,c.tx_pkts)+'</div>'+share);
+}
+
+function ipv6Html(p){
+  const mark=p.mark?`<span class="mark ${esc(p.mark.level)}" title="${esc(p.mark.title)}">${esc(p.mark.label)}</span>`:'';
+  let html=p.used?esc(p.used):'';
+  if(p.used&&!p.mark&&p.db===p.used) html+=' <span class="tag ok" title="zgodny z bazą">✓ baza</span>';
+  html+=mark;
+  if(p.db&&p.db!==p.used) html+=`<div class="dim">w bazie: ${esc(p.db)}</div>`;
+  if(p.released) html+=`<div class="dim">zwolniony: ${esc(p.released)}</div>`;
+  return html||'<span class="dim">—</span>';
+}
+
+function limitHtml(t){
+  if(!t) return null;
+  if(t.unlimited) return ['limit czasu','brak limitu'];
+  const bar=t.limit&&t.used!==null?meter(t.used,t.limit,'t'):'';
+  return ['limit czasu',`${text(t.limit_text)}${bar}<span class="dim">wykorzystano ${esc(t.used_text)}, pozostało ${esc(t.remain_text)}</span>`];
+}
+
+function clientCardHtml(c){
+  const chips=(c.blocked?`<span class="mark bad" title="${esc(c.blocked.title)}">${esc(c.blocked.label)}</span>`:'')+
+    (c.ipv6||[]).filter(p=>p.mark).map(p=>`<span class="mark ${esc(p.mark.level)}" title="${esc(p.mark.title)}">${esc(p.mark.label)}</span>`).join('');
+  let head=`<div class="chead${c.blocked?' blocked':''}"><span class="chip ${c.blocked?'bad':'up'}">${c.blocked?'● w blokadzie':'● online'}</span>`+
+    `<span class="login">${esc(c.login)}</span><span class="meta">IP <b>${text(c.ip)}</b></span>`+
+    `<span class="meta">czas sesji <b>${text(c.uptime)}</b></span>`+
+    `<span class="meta">router <b>${text(c.router)}</b></span>${chips}</div>`;
+  if(c.blocked) head+=`<div class="alert bad">${esc(c.blocked.label)} — ${esc(c.blocked.title)}</div>`;
+
+  const session=card('Sesja',fields([
+    ['połączony od',text(c.connected_at)],
+    ['interfejs',c.interface?`<span title="${esc(c.interface)}">${esc(shortIface(c.interface))}</span>`:text('')],
+    ['User-Group',text(c.user_group)],
+    ['stan',text(c.state)],
+    c.started===null||c.started===undefined?null:['usługa w bazie',Number(c.started)?'aktywna':'<span class="err">wyłączona</span>'],
+    ['client_id',text(c.client_id)],
+    limitHtml(c.time_limit)]));
+  const addresses=card('Adresy',fields([
+    ['IPv4',text(c.ip)]].concat((c.ipv6||[]).map(p=>[p.label,ipv6Html(p)])).concat([
+    ['MAC',text(c.mac)],
+    ['NAT444',text(c.nat444)],
+    c.nat1n?['NAT 1:1 / 1:N',esc(c.nat1n)]:null])));
+  const customer=c.customer?card('Abonent',fields(c.customer.map(i=>[i[0],text(i[1])]))):'';
+  return head+'<div class="ccards">'+speedCard(c)+trafficCard(c)+session+addresses+customer+'</div>';
+}
+
+/* Sesje jako karty; dla klienta offline te same ramki z bloków klucz-wartość. */
+function drawClient(data,el){
+  const cards=data.cards||[];
+  if(cards.length){
+    cards.forEach(c=>el.insertAdjacentHTML('beforeend',clientCardHtml(c)));
+  }else{
+    (data.alerts||[]).forEach(m=>el.insertAdjacentHTML('beforeend',
+      `<div class="chead offline"><span class="chip ${m.level==='bad'?'bad':'warn'}">${esc(m.label)}</span>`+
+      `<span class="login">${esc(data.ident)}</span><span class="meta">${esc(m.title)}</span></div>`));
+    if((data.kv||[]).length) el.insertAdjacentHTML('beforeend','<div class="ccards">'+
+      data.kv.map(b=>card(b.title,fields((b.items||[]).map(i=>[i[0],text(i[1])])))).join('')+'</div>');
+  }
+  el.insertAdjacentHTML('beforeend','<div id="act"></div>');
+  const rest=document.createElement('div');
+  el.appendChild(rest);
+  render({tables:data.tables,notes:data.notes,error:data.error},rest);
+}
+
 async function runClient(ev){
   if(ev&&ev.preventDefault) ev.preventDefault();
   const idInput=$('#id'), output=$('#out');
@@ -1290,12 +1441,11 @@ async function runClient(ev){
   });
 
   output.innerHTML=loader('ładowanie diagnostyki…');
-  if($('#act')) $('#act').innerHTML='';
   if($('#gr')) $('#gr').innerHTML='';
   try{
     const data=await api('/diag/client/'+encodeURIComponent(ident)+'?'+q.toString());
     output.innerHTML='';
-    render(data,output);
+    drawClient(data,output);
 
     const session=data.session||{};
     const login=session.username||ident;                 /* potrzebne do loadGrafana() */
