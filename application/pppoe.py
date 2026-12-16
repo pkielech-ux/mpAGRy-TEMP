@@ -311,7 +311,12 @@ class PPP:
             actual,
             desired,
             allow_missing=allow_missing,
+            sources_ok=not failed_sources,
         )
+
+        if diff.blocked_reason:
+            self.logger.display(
+                "e1", "akcje wstrzymane: %s" % diff.blocked_reason, "PPPoE Watch")
 
         results = []
         if self.executor is not None and diff.actions:

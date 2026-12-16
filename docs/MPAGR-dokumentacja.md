@@ -956,6 +956,24 @@ Wybór metody: `auto` = accel -> telnet, NE8000 -> ssh. Jawne `radius` działa t
 
 ---
 
+### Reguły akcji
+
+| Sytuacja | Akcja |
+|---|---|
+| IPv4 lub login inny niż w bazie | Disconnect |
+| IPv6 lub PD inny niż w bazie | Disconnect |
+| klient ma IPv6 lub PD, baza (isas, mms) nie ma | Disconnect |
+| baza ma IPv6, klient go nie używa | bez akcji |
+| inna prędkość | CoA; na accel rozłączenie |
+| klient nie występuje w bazie | Disconnect przy `orphan_policy: terminate` |
+
+Zabezpieczenia przed masowymi akcjami:
+
+- błąd odczytu któregoś źródła bazy wstrzymuje wszystkie akcje w tym cyklu,
+- `pppoe.change_guard`: powyżej `max_disconnects` (50) rozłączeń albo `max_coa` (300) CoA w jednym porównaniu akcje tego rodzaju są wstrzymywane,
+- `pppoe.missing_guard`: limit rozłączeń klientów nieobecnych w bazie,
+- wstrzymane akcje widać w `/diff` (`blocked_reason`, `held`) i w logu; po sprawdzeniu danych można podnieść limit.
+
 ## 16. Porządki: elementy zbędne i zdublowane
 
 Stan po przeglądzie z 2026-12-16 (wersja 1.3). Poza usunięciem pakietu `booktype` nic z tej listy nie zostało jeszcze skasowane.

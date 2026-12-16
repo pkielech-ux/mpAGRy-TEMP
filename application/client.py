@@ -329,7 +329,7 @@ def first_prefix(value):
         try:
             items = json.loads(text)
         except ValueError:
-            return None
+            return value
         return items[0] if items else None
     return value
 

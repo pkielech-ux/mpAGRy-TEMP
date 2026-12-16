@@ -3,9 +3,10 @@
 Reguły:
  * zmiana band: CoA (także przy zablokowaniu i odblokowaniu klienta),
  * zmiana IPv4, IPv6, IPv6-PD lub loginu: Disconnect,
- * pusty IPv6 lub prefiks /0 nie jest traktowany jak inna adresacja i nie
-   powoduje rozłączenia; pozostałe pola nadal są porównywane,
- * brak IPv6 po jednej ze stron pomija tylko to pole, nie całą sesję.
+ * baza ma IPv6, a klient go nie używa (brak, /0, Released): bez akcji,
+ * klient używa IPv6, którego nie ma w bazie: Disconnect (tylko dla źródeł,
+   które przechowują IPv6 - ipv6_strict_sources),
+ * błąd odczytu któregoś źródła lub zbyt wiele zmian naraz wstrzymuje akcje.
 
 Dane techniczne (znaczniki czasu, liczniki, RAW, grupy routerów, nazwy źródeł)
 nie biorą udziału w porównaniu.
@@ -73,6 +74,7 @@ class Diff:
         self.orphaned: list[dict] = []
         self.reported_orphans: list = []
         self.blocked_reason: str | None = None
+        self.held: list[Action] = []
         self.orphan_policy = "report"
         self._action_keys = set()
 
@@ -114,6 +116,8 @@ class Diff:
             "orphaned_count": len(self.orphaned),
             "reported_orphans": len(self.reported_orphans),
             "blocked_reason": self.blocked_reason,
+            "held_count": len(self.held),
+            "held": [a.to_dict() for a in self.held[:200]],
         }
 
     def summary(self):
@@ -164,6 +168,18 @@ class Comparator:
         self.guard_max = int(guard.get("max_actions", 25))
         self.guard_ratio = float(guard.get("max_ratio", 0.30))
 
+        # Źródła, w których brak IPv6 oznacza, że klient nie powinien go mieć.
+        # Tabele wwnet, test i deny nie mają kolumn IPv6.
+        self.ipv6_strict_sources = set(
+            cfg.get("ipv6_strict_sources", ["isas", "mms"]) or [])
+
+        # Zabezpieczenie zmian: błędne dane w bazie nie mogą rozłączyć ani
+        # przestawić wielu klientów naraz.
+        changes = cfg.get("change_guard") or {}
+        self.change_guard_enabled = bool(changes.get("enabled", True))
+        self.max_disconnects = int(changes.get("max_disconnects", 50))
+        self.max_coa = int(changes.get("max_coa", 300))
+
         self.block_profiles = {
             self._norm_band(value)
             for value in (
@@ -208,6 +224,8 @@ class Comparator:
             return None
         if text in ("::", "::/0"):
             return None
+        if "/" not in text:
+            text += "/64"
 
         try:
             network = ipaddress.IPv6Network(text, strict=False)
@@ -304,11 +322,12 @@ class Comparator:
                 result.setdefault(login, []).append(ip)
         return result
 
-    def compare(self, actual, desired, allow_missing=True):
+    def compare(self, actual, desired, allow_missing=True, sources_ok=True):
         """Porównuje sesje z routerów z bazą i zwraca obiekt Diff.
 
         allow_missing=False oznacza niepełne dane wejściowe: sesje bez odpowiednika
-        w bazie nie są wtedy rozłączane.
+        w bazie nie są wtedy rozłączane. sources_ok=False (błąd odczytu bazy)
+        wstrzymuje także akcje wynikające ze zmian.
         """
         diff = Diff()
         diff.orphan_policy = self.orphan_policy
@@ -349,6 +368,8 @@ class Comparator:
         for old_ip, old_client, new_client in moved:
             self._compare_pair(old_ip, old_client, new_client, diff)
 
+        self._guard_changes(actual, diff, sources_ok)
+
         # Sesje na routerze bez odpowiednika w bazie.
         diff.orphaned = [
             {
@@ -361,9 +382,10 @@ class Comparator:
 
         if actual_left:
             if not allow_missing:
-                diff.blocked_reason = (
-                    "niepełne dane (router lub źródło): sesje bez odpowiednika w bazie nie będą rozłączane"
-                )
+                diff.blocked_reason = "; ".join(part for part in (
+                    diff.blocked_reason,
+                    "niepełne dane (router lub źródło): sesje bez odpowiednika w bazie nie będą rozłączane",
+                ) if part)
             elif self.orphan_policy == "report":
                 diff.reported_orphans = diff.orphaned[:200]
             elif self.orphan_policy == "terminate":
@@ -373,10 +395,11 @@ class Comparator:
                     > self.guard_ratio * max(1, len(actual))
                 )
                 if self.guard_enabled and (too_many or too_large):
-                    diff.blocked_reason = (
+                    diff.blocked_reason = "; ".join(part for part in (
+                        diff.blocked_reason,
                         "blokada bezpieczeństwa: sesji bez odpowiednika w bazie: %s, wszystkich sesji: %s"
-                        % (len(actual_left), len(actual))
-                    )
+                        % (len(actual_left), len(actual)),
+                    ) if part)
                 else:
                     for ip in sorted(actual_left):
                         client = actual[ip]
@@ -413,6 +436,43 @@ class Comparator:
             )
         ]
         return diff
+
+    def _guard_changes(self, actual, diff, sources_ok):
+        """Wstrzymuje akcje ze zmian przy błędzie bazy lub zbyt dużej ich liczbie."""
+        if not sources_ok:
+            self._hold(diff, list(diff.actions),
+                       "błąd odczytu bazy: zmiany wstrzymane")
+            return
+        if not self.change_guard_enabled:
+            return
+
+        def disconnects(action):
+            """CoA na accel to w praktyce rozłączenie."""
+            client = actual.get(action.ip)
+            return (action.kind == "disconnect"
+                    or str(getattr(client, "router_kind", "") or "") == "accel")
+
+        for limit, label, selected in (
+                (self.max_disconnects, "rozłączeń",
+                 [a for a in diff.actions if disconnects(a)]),
+                (self.max_coa, "CoA",
+                 [a for a in diff.actions if not disconnects(a)]),
+        ):
+            if len(selected) > limit:
+                self._hold(diff, selected,
+                           "blokada bezpieczeństwa: %s %s (limit %s)"
+                           % (len(selected), label, limit))
+
+    @staticmethod
+    def _hold(diff, actions, reason):
+        """Przenosi akcje do wstrzymanych i zapisuje powód."""
+        if not actions:
+            return
+        held = {id(action) for action in actions}
+        diff.held.extend(actions)
+        diff.actions = [a for a in diff.actions if id(a) not in held]
+        diff.blocked_reason = "; ".join(
+            part for part in (diff.blocked_reason, reason) if part)
 
     def _compare_pair(self, ip, old, new, diff):
         """Porównuje jedną parę sesji i dopisuje do diff akcję lub powód pominięcia."""
@@ -467,8 +527,9 @@ class Comparator:
             self._disconnect(old, new, ip, "zmiana pppoe_ip", diff)
             return
 
-        # IPv6 porównywane tylko, gdy obie strony mają wartość.
-        # Pusta wartość lub /0 po dowolnej stronie nie blokuje porównania band.
+        # Pusty IPv6 na routerze jest akceptowany. IPv6 na routerze przy pustym
+        # wpisie w bazie rozłącza. W obu przypadkach band porównywany jest dalej.
+        unreadable = False
         for name in ("pppoe_ip6", "pppoe_ip6_dp"):
             if name not in fields or name not in self.reconnect_on:
                 continue
@@ -483,6 +544,16 @@ class Comparator:
                     "zmiana %s" % name,
                     diff,
                 )
+                return
+            if (old_value and not new_value
+                    and getattr(new, "src", None) in self.ipv6_strict_sources):
+                # Wartości, której nie da się odczytać, nie wolno uznać za pustą.
+                raw = self._text(getattr(new, name, None)).lower()
+                if raw not in ("", "-", "none", "n/a", "null", "::", "::/0", "[]"):
+                    unreadable = True
+                    continue
+                self._disconnect(
+                    old, new, ip, "%s na routerze, brak w bazie" % name, diff)
                 return
 
         if (
@@ -538,6 +609,8 @@ class Comparator:
         if all(name in ("pppoe_ip6", "pppoe_ip6_dp") for name in differs):
             if all(not left[name] for name in differs):
                 reason = "brak IPv6/PD na routerze (akceptowane)"
+            elif unreadable:
+                reason = "nieczytelny IPv6 w bazie"
             elif all(not right[name] for name in differs):
                 reason = "brak IPv6/PD w bazie (akceptowane)"
         diff.ignored.append({

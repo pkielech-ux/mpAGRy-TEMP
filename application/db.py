@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 
-from .client import ClientPPPoE
+from .client import ClientPPPoE, first_prefix
 
 # Formatowanie dla DB.pppoe_history, z zapasową implementacją.
 try:
@@ -654,8 +654,9 @@ class DB:
                 tmp.mac = (row[3] or "").lower()
                 tmp.pppoe_ip = row[4]
                 tmp.description = row[7]
-                tmp.pppoe_ip6 = row[11] if len(row) > 11 else None
-                tmp.pppoe_ip6_dp = row[12] if len(row) > 12 else None
+                # isas może oddawać listę JSON; porównywany jest pierwszy prefiks.
+                tmp.pppoe_ip6 = first_prefix(row[11]) if len(row) > 11 else None
+                tmp.pppoe_ip6_dp = first_prefix(row[12]) if len(row) > 12 else None
                 tmp.canceled = row[9]
                 tmp.renounced = row[10]
 

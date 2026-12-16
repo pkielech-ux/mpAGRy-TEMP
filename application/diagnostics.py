@@ -383,7 +383,10 @@ def session_marks(client, block_profiles=("64/64", "32/32"),
         wanted = db.get(attr)
         used = getattr(client, attr, None)
         if not wanted:
-            if not used:
+            if used and db.get("src") in ("isas", "mms"):
+                add("ipv6_mismatch_%s" % key, "%s spoza bazy" % name, "bad",
+                    "w bazie brak, na routerze %s" % used)
+            elif not used:
                 title = ("zwolniony (Released) %s" % released[key]
                          if released.get(key) else "brak na routerze i w bazie")
                 add("ipv6_none_%s" % key, "brak %s" % name, "none", title)
