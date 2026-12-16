@@ -13,23 +13,27 @@ Pozostawienie ostatnich 10 próbek na login:
 Nie usuwa cache sesji, kolejki zadań, akcji ani danych w SQL.
 """
 import argparse
-import json
+import sys
 import time
+from pathlib import Path
 
 import redis
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from application.config import ConfigLoader  # noqa: E402
 
 
 def main():
     """Przegląda klucze historii i usuwa je lub przycina."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="data/config.json")
+    parser.add_argument("--config", help="domyślnie MPAGR_CONFIG lub data/config.json")
     parser.add_argument("--keep", type=int, default=0,
                         help="0=usuń całość; N=zostaw N ostatnich próbek")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
 
-    with open(args.config, encoding="utf-8") as handle:
-        cfg = json.load(handle)
+    # ConfigLoader podstawia ${ZMIENNE}, tak jak aplikacja.
+    cfg = ConfigLoader(args.config).getConfig()
 
     rc = cfg.get("redis", {})
     prefix = rc.get("prefix", "mpagr")

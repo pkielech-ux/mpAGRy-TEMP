@@ -549,10 +549,12 @@ class AccelRouter:
             tmp.band = parse_rate(row.get("band"))
             tmp.state = state or "active"
             tmp.started = tmp.band != "64/64"
-            tmp.rx_bytes = _raw_counter(row, "rx_bytes_raw", "rx_bytes")
-            tmp.tx_bytes = _raw_counter(row, "tx_bytes_raw", "tx_bytes")
-            tmp.rx_pkts = _number(row.get("rx_pkts"))
-            tmp.tx_pkts = _number(row.get("tx_pkts"))
+            # accel liczy od strony serwera: jego tx to pobieranie klienta.
+            # W aplikacji rx = pobieranie, tx = wysyłanie (jak na NE8000).
+            tmp.rx_bytes = _raw_counter(row, "tx_bytes_raw", "tx_bytes")
+            tmp.tx_bytes = _raw_counter(row, "rx_bytes_raw", "rx_bytes")
+            tmp.rx_pkts = _number(row.get("tx_pkts"))
+            tmp.tx_pkts = _number(row.get("rx_pkts"))
             tmp.uptime = parse_uptime(row.get("uptime") or row.get("uptime-raw"))
 
             tmp.router = self.name
@@ -651,10 +653,10 @@ SELFTEST = """
  accel-ppp-AGR31#show sessions ifname,inbound-if,username,calling-sid,ip,ip6,ip6-dp,rate-limit,state,rx-bytes-raw,tx-bytes-raw,rx-pkts,tx-pkts,uptime
  ifname  | inbound-if |             username             |    calling-sid    |       ip        |                     ip6                    |          ip6-dp          |   rate-limit   | state  | rx-bytes  | tx-bytes  |  rx-pkts  |  tx-pkts  |   uptime
 ---------+------------+----------------------------------+-------------------+-----------------+--------------------------------------------+--------------------------+----------------+--------+-----------+-----------+-----------+-----------+-------------
- ppp240  | vlan171    | 300005567930_chXGa8@multiplay.pl | cc:29:bd:dd:06:dd | 10.16.72.32     | 2a00:c020:80fe:312c:ce29:bdff:fedd:6dd/64 | 2a00:c020:80fe:312d::/64 | 358400/35840   | active | 69347895343  | 1610762433413 | 249808141 | 1341653100 | 85.06:13:44
- ppp500  | vlan174    | 103000007722_x672bH@multiplay.pl | f4:92:bf:ab:35:b8 | 178.219.142.203 |                                            |                          | 51200/6144     | active | 1234       | 5678      | 12        | 34        | 01:02:03
- ppp411  | vlan175    | 300007217055_qVRLpZ@multiplay.pl | 78:45:58:df:62:1c | 178.219.142.149 |                                            | 2a00:c020:80fe:11e7::/64 | 1024000/1024000 | active | 230359625325 | 462236530153 | 392396856 | 519317908 | 23.00:15:45
- ppp846  | vlan160    | 200000000001_onlyv4@multiplay.pl | 00:27:22:ac:06:69 | 10.16.66.8      |                                            |                          | 6144/1024      | active | 1          | 2         | 3         | 4         | 00:10:00
+ ppp240  | vlan171    | klient001@example.net | 02:00:00:00:00:10 | 10.16.72.32     | 2001:db8:80fe:312c:0000:00ff:fe00:10/64 | 2001:db8:80fe:312d::/64 | 358400/35840   | active | 69347895343  | 1610762433413 | 249808141 | 1341653100 | 85.06:13:44
+ ppp500  | vlan174    | klient002@example.net | 02:00:00:00:00:11 | 203.0.113.10 |                                            |                          | 51200/6144     | active | 1234       | 5678      | 12        | 34        | 01:02:03
+ ppp411  | vlan175    | klient003@example.net | 02:00:00:00:00:12 | 203.0.113.11 |                                            | 2001:db8:80fe:11e7::/64 | 1024000/1024000 | active | 230359625325 | 462236530153 | 392396856 | 519317908 | 23.00:15:45
+ ppp846  | vlan160    | klient004@example.net | 02:00:00:00:00:13 | 10.16.66.8      |                                            |                          | 6144/1024      | active | 1          | 2         | 3         | 4         | 00:10:00
 """
 
 
@@ -679,21 +681,21 @@ def selftest():
     check("ppp500/inbound_if", row.get("inbound_if") == "vlan174",
           str(row.get("inbound_if")))
     check("ppp500/username",
-          row.get("username") == "103000007722_x672bH@multiplay.pl",
+          row.get("username") == "klient002@example.net",
           str(row.get("username")))
-    check("ppp500/mac", row.get("mac") == "f4:92:bf:ab:35:b8", str(row.get("mac")))
-    check("ppp500/ip", row.get("ip") == "178.219.142.203", str(row.get("ip")))
+    check("ppp500/mac", row.get("mac") == "02:00:00:00:00:11", str(row.get("mac")))
+    check("ppp500/ip", row.get("ip") == "203.0.113.10", str(row.get("ip")))
     check("ppp500/puste ip6", row.get("ip6") == "", repr(row.get("ip6")))
     check("ppp500/band", row.get("band") == "51200/6144", str(row.get("band")))
     check("ppp500/uptime", row.get("uptime") == "01:02:03", str(row.get("uptime")))
-    check("ppp500/norm4", norm4(row.get("ip")) == "178.219.142.203")
+    check("ppp500/norm4", norm4(row.get("ip")) == "203.0.113.10")
     check("ppp500/norm6 None", norm6(row.get("ip6")) is None)
 
     row = by_if.get("ppp411", {})
     check("ppp411/puste ip6", row.get("ip6") == "", repr(row.get("ip6")))
-    check("ppp411/jest PD", row.get("ip6_dp") == "2a00:c020:80fe:11e7::/64",
+    check("ppp411/jest PD", row.get("ip6_dp") == "2001:db8:80fe:11e7::/64",
           str(row.get("ip6_dp")))
-    check("ppp411/norm6 PD", norm6(row.get("ip6_dp")) == "2a00:c020:80fe:11e7::/64")
+    check("ppp411/norm6 PD", norm6(row.get("ip6_dp")) == "2001:db8:80fe:11e7::/64")
 
     row = by_if.get("ppp846", {})
     check("ppp846/tylko IPv4", norm4(row.get("ip")) == "10.16.66.8")
@@ -701,13 +703,13 @@ def selftest():
           and norm6(row.get("ip6_dp")) is None)
 
     row = by_if.get("ppp240", {})
-    check("ppp240/pełne dane", norm6(row.get("ip6")) == "2a00:c020:80fe:312c::/64"
-          and norm6(row.get("ip6_dp")) == "2a00:c020:80fe:312d::/64")
+    check("ppp240/pełne dane", norm6(row.get("ip6")) == "2001:db8:80fe:312c::/64"
+          and norm6(row.get("ip6_dp")) == "2001:db8:80fe:312d::/64")
     check("ppp240/uptime dni", parse_uptime(row.get("uptime")) ==
           85 * 86400 + 6 * 3600 + 13 * 60 + 44, str(parse_uptime(row.get("uptime"))))
 
-    check("norm6 odrzuca IPv4", norm6("178.219.142.203") is None)
-    check("norm4 odrzuca adres MAC", norm4("f4:92:bf:ab:35:b8") is None)
+    check("norm6 odrzuca IPv4", norm6("203.0.113.10") is None)
+    check("norm4 odrzuca adres MAC", norm4("02:00:00:00:00:11") is None)
     check("norm4 odrzuca adres rozgłoszeniowy", norm4("255.255.255.255") is None)
 
     print("\n%s" % ("SELFTEST OK" if ok else "SELFTEST FAILED"))

@@ -12,6 +12,8 @@ nie biorą udziału w porównaniu.
 """
 from __future__ import annotations
 
+from collections import Counter
+
 import ipaddress
 import re
 import time
@@ -88,6 +90,17 @@ class Diff:
             self._action_keys.add(key)
             self.actions.append(action)
 
+    def ignored_stats(self):
+        """Liczy wszystkie pominięte sesje według routera, pól i powodu."""
+        counts = Counter(
+            (str(item.get("router") or "-"),
+             ",".join(item.get("fields") or []) or "-",
+             str(item.get("reason") or "-"))
+            for item in self.ignored
+        )
+        return [{"router": router, "fields": fields, "reason": reason, "count": count}
+                for (router, fields, reason), count in counts.most_common()]
+
     def to_dict(self):
         """Zwraca wynik porównania jako słownik; listy changed i ignored są obcięte do 200 pozycji."""
         return {
@@ -96,6 +109,7 @@ class Diff:
             "actions": [a.to_dict() for a in self.actions],
             "changed": self.changed[:200],
             "ignored": self.ignored[:200],
+            "ignored_stats": self.ignored_stats(),
             "missing_count": len(self.missing),
             "orphaned_count": len(self.orphaned),
             "reported_orphans": len(self.reported_orphans),
@@ -519,9 +533,19 @@ class Comparator:
             ))
             return
 
+        differs = sorted(fields)
+        reason = "zmiana nieobjęta akcją"
+        if all(name in ("pppoe_ip6", "pppoe_ip6_dp") for name in differs):
+            if all(not left[name] for name in differs):
+                reason = "brak IPv6/PD na routerze (akceptowane)"
+            elif all(not right[name] for name in differs):
+                reason = "brak IPv6/PD w bazie (akceptowane)"
         diff.ignored.append({
             **item,
-            "reason": "zmiana nieobjęta akcją",
+            "reason": reason,
+            "router_values": {name: left.get(name) for name in differs},
+            "db_values": {name: right.get(name) for name in differs},
+            "router": getattr(old, "router", None),
         })
 
     def _disconnect(self, old, new, ip, reason, diff):

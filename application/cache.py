@@ -247,13 +247,17 @@ class HistoryStore(_Base):
             or legacy.get("max_samples", 5000)
         )
         self.db = db
+        # Ta sama baza i tabela, do której zapisuje application/history.py.
+        self.database = str(self.config.get("database") or "agry")
+        table = str(self.config.get("table") or "session_history")
+        self.table = table if table.replace("_", "").isalnum() else "session_history"
 
     def sample(self, clients, force=False) -> int:
         """Nie zapisuje niczego i zwraca 0; metoda zachowana dla zgodności interfejsu."""
         return 0
 
     def series(self, login, since=None, limit=None) -> list:
-        """Zwraca serię czasową loginu z tabeli agry.session_history.
+        """Zwraca serię czasową loginu z tabeli historii (history_db).
 
         Kolumna pppoe_ip jest zwracana jako ip, ip6_dp jako ip6dp, a ts jako znacznik
         czasu (float).
@@ -270,13 +274,13 @@ class HistoryStore(_Base):
         sql = (
             "SELECT ts, pppoe_ip, ip6, ip6_dp, band, state, router, uptime, "
             "rx_bytes, tx_bytes "
-            "FROM agry.session_history "
+            "FROM " + self.table + " "
             "WHERE login = %s AND ts >= %s "
             "ORDER BY ts ASC LIMIT %s"
         )
 
         try:
-            rows = self.db.conn("agry").query_dict(
+            rows = self.db.conn(self.database).query_dict(
                 sql,
                 (str(login).strip().lower(), since_dt, limit),
             ) or []

@@ -401,8 +401,8 @@ class DB:
                 if stop is not None
                 else None
             ),
-            "rx": human_bytes(row.get("acctinputoctets")),
-            "tx": human_bytes(row.get("acctoutputoctets")),
+            "rx": human_bytes(row.get("acctoutputoctets")),
+            "tx": human_bytes(row.get("acctinputoctets")),
             "cause": row.get("acctterminatecause"),
             "port": row.get("nasportid"),
             "active": stop is None,
@@ -478,8 +478,8 @@ class DB:
                 "elapsed": human_duration(elapsed) if is_active else None,
                 "state": "ACTIVE" if is_active else "CLOSED",
                 "active": is_active,
-                "rx": human_bytes(row.get("acctinputoctets")),
-                "tx": human_bytes(row.get("acctoutputoctets")),
+                "rx": human_bytes(row.get("acctoutputoctets")),
+                "tx": human_bytes(row.get("acctinputoctets")),
                 "cause": row.get("acctterminatecause"),
                 "port": row.get("nasportid"),
             })

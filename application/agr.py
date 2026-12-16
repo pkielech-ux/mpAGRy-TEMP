@@ -61,6 +61,10 @@ class MPAGR:
 
         hist_cfg = ((self.cfg.get("pppoe") or {}).get("history") or {})
 
+        store_cfg = self.cfg.get("history_db") or {}
+        hist_cfg = {**hist_cfg, "database": store_cfg.get("database"),
+                    "table": store_cfg.get("table")}
+
         self.history = HistoryStore(
             self.r,
             prefix=prefix,

@@ -808,6 +808,7 @@ class GnmiRouter(threading.Thread):
                     paths=self.cfg.get("columns") or None,
                     with_qos=bool(self.cfg.get("columns_qos", True)),
                     with_flow=bool(self.cfg.get("columns_flow", True)),
+                    allow_flow_group=bool(self.cfg.get("columns_flow_group", False)),
                 )
                 params_list = [to_params(node) for node in nodes]
                 params_list = [p for p in params_list if p.get("User name")]

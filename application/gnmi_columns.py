@@ -258,8 +258,35 @@ def preflight(cfg, address, logger=None, name=""):
         logger.display("2v", "gNMI preflight: odpowiedź capabilities poprawna", name or None)
 
 
+def _complete_columns(cfg, address, parts, logger=None, name=""):
+    """Ponawia kolumny z brakującymi wpisami i zwraca listę tych, które nadal są niepełne.
+
+    Router potrafi zwrócić tylko część kolumny bez błędu. Punktem odniesienia jest
+    najliczniejsza kolumna odczytu.
+    """
+    ratio = float(cfg.get("columns_min_ratio", 0.95))
+    retries = int(cfg.get("columns_retries", 1))
+    expected = max((len(part) for part in parts.values()), default=0)
+    short = []
+    for column, part in parts.items():
+        attempt = 0
+        while len(part) < expected * ratio and attempt < retries:
+            attempt += 1
+            try:
+                again = fetch_column(cfg, address, column, logger, name)
+            except ColumnError:
+                continue
+            if len(again) > len(part):
+                part = parts[column] = again
+        if len(part) < expected * ratio:
+            short.append("%s: niepełna kolumna (%d z %d)" % (column, len(part), expected))
+            if logger is not None:
+                logger.display("e1", "kolumna %s" % short[-1], name or None)
+    return short
+
+
 def fetch(cfg, address, logger=None, name="", paths=None,
-          with_qos=True, with_flow=True, allow_flow_group=True,
+          with_qos=True, with_flow=True, allow_flow_group=False,
           keep_empty=False):
     """Zwraca pełną tabelę jako listę rekordów zgodnych z gnmi_dialin.to_params().
 
@@ -274,33 +301,40 @@ def fetch(cfg, address, logger=None, name="", paths=None,
     if cfg.get("preflight", True):
         preflight(cfg, address, logger, name)
 
-    merged, errors = {}, []
+    parts, errors = {}, []
 
-    for column in paths:
+    def read(column):
+        """Pobiera kolumnę do parts; błąd trafia do errors."""
         try:
-            _merge_into(merged, fetch_column(cfg, address, column,
-                                             logger, name))
+            parts[column] = fetch_column(cfg, address, column, logger, name)
         except ColumnError as exc:
             errors.append("%s: %s" % (column, exc))
+            return False
+        return True
 
-    if with_flow and allow_flow_group:
-        try:
-            _merge_into(merged, fetch_column(cfg, address, FLOW_GROUP,
-                                             logger, name))
-        except ColumnError:
-            allow_flow_group = False
+    for column in paths:
+        read(column)
+
+    # Grupa liczników w jednym zapytaniu mocno obciąża router i na dużych tablicach
+    # kończy się błędem, więc domyślnie każdy licznik jest czytany osobno.
+    if with_flow and allow_flow_group and not read(FLOW_GROUP):
+        errors.pop()
+        allow_flow_group = False
     if with_flow and not allow_flow_group:
         for column in FLOW_PATHS:
-            try:
-                _merge_into(merged, fetch_column(cfg, address, column,
-                                                 logger, name))
-            except ColumnError as exc:
-                errors.append("%s: %s" % (column, exc))
+            read(column)
+
+    errors += _complete_columns(cfg, address, parts, logger, name)
+
+    merged = {}
+    for part in parts.values():
+        _merge_into(merged, part)
 
     required = {
         "access-user-basic-info/access-user-name",
         "access-user-basic-info/access-ipaddress",
         "access-user-aaa-info/acct-session-id",
+        "access-user-basic-info/access-type",
     }
     if with_qos:
         required.update(QOS_PATHS)

@@ -231,8 +231,9 @@ __all__ = ["AccessUsers", "Router", "RouterPool", "parse_access_users",
 
 
 def parse_access_users(raw):
-    """Parsuje sesje, przekazując tekst do Router.parse_access_users."""
-    return Router.parse_access_users(raw)
+    """Zwraca listę parametrów sesji, korzystając z parsera z application/router.py."""
+    from .router import parse_access_users as parse_output
+    return parse_output(raw).param_list()
 
 
 def build_clients(sessions, client_cls=ClientPPPoE, ip6_network=None,
@@ -821,7 +822,7 @@ def collect_for_router(router, pppoe_cfg=None, client_cls=ClientPPPoE,
 
     if source in ("auto", "telemetry"):
         try:
-            from .gnmi_dialin import STORE
+            from .gnmi_dialin import GNMI_INFLIGHT, STORE
             store = getattr(router, "telemetry_store", None) or STORE
             age = store.age(router.name)
             params = store.param_list(router.name)
@@ -899,18 +900,18 @@ SELFTEST_IFACE = """
 [~AGR34-HUA]display access-user interface Virtual-Ethernet0/1/2.2925 verbose nop
 Basic:
   State                         : Used
-  User name                     : 300002588560_1VmyKT@multiplay.pl
+  User name                     : klient001@example.net
   User access interface         : Virtual-Ethernet0/1/2.2925
-  User MAC                      : d4b7-09cb-d55c
+  User MAC                      : 0200-0000-0001
   User IP address               : 10.16.69.151(Radius)
-  User IPv6 NDRA Prefix         : 2A00:C020:80FE:2C8A::/64(Radius)
-  User IPv6 PD Prefix           : 2A00:C020:80FE:2C8B::/64(Radius)
+  User IPv6 NDRA Prefix         : 2001:DB8:80FE:2C8A::/64(Radius)
+  User IPv6 PD Prefix           : 2001:DB8:80FE:2C8B::/64(Radius)
   User access type              : PPPoE
   User-Group                    : pppoe-sl-nat1n-4(Radius)
 AAA:
   Online time (h:min:sec)       : 21:45:14
   Accounting session ID         : AGR34-H0040229250086363979bAAAABO
-  Calling-station-id            : d4:b7:09:cb:d5:5c
+  Calling-station-id            : 02:00:00:00:00:01
 ACL&QoS:
   Inbound cir                   : 102400(kbps)(Radius)
   Outbound cir                  : 614400(kbps)(Radius)
@@ -929,17 +930,17 @@ SELFTEST_BRIEF = """
 \tMAC
 \tVLAN
 
-  10344      200000320990_N7NYpB@multiplay.pl
+  10344      klient002@example.net
              VE0/1/2.3015
              10.16.66.51
-             2A00:C020:80FE:261B::/64
-             6c11-baab-f1fb
+             2001:DB8:80FE:261B::/64
+             0200-0000-0010
              3015/842
-  10345      200000823689_pvwGdB@multiplay.pl
+  10345      klient003@example.net
              VE0/1/2.2967
              10.31.218.205
              -
-             bcf8-8be5-5c22
+             0200-0000-0011
              2967/845
   Total users                        : 2
 """
@@ -978,7 +979,7 @@ def selftest():
               "AGR34-H0040229250086363979bAAAABO")
         check("rx=down", client.rx_bytes == 2569344 + 236, str(client.rx_bytes))
         check("tx=up", client.tx_bytes == 5414604 + 130, str(client.tx_bytes))
-        check("mac", client.mac == "d4b709cbd55c", client.mac)
+        check("mac", client.mac == "020000000001", client.mac)
 
     records = parse_brief_users(SELFTEST_BRIEF)
     check("brief records", len(records) == 2, str(len(records)))
@@ -997,6 +998,7 @@ def selftest():
     gnmi_params = {
         "User name": "x@multiplay.pl",
         "User IP address": "10.0.0.1",
+        "User access type": "PPPoE",
         "Inbound cir": 102400, "Outbound cir": "614400(kbps)(Radius)",
         "Up bytes number(high,low)": {"high": 0, "low": 5414604},
         "Down bytes number(high,low)": 2569344,

@@ -908,14 +908,15 @@ class Router:
         mode = str(self.ssh_fetch_mode or "interface").lower()
         if mode == "cid":
             return self._fetch_cids_chunked()
-        if mode == "interface":
-            return self._fetch_interfaces_chunked()
-
-        return parse_access_users(
-            self.send_command(
-                "display access-user user-type pppoe verbose nop"
+        if mode == "bulk":
+            # Cała tabela jednym poleceniem mocno obciąża NE8000; tylko po jawnym ustawieniu.
+            return parse_access_users(
+                self.send_command(
+                    "display access-user user-type pppoe verbose nop"
+                )
             )
-        )
+        # Domyślnie (także przy nieznanej wartości) odczyt po interfejsach.
+        return self._fetch_interfaces_chunked()
 
 
     def to_pppoe_clients(self, users, client_cls=ClientPPPoE, ip6_network=None):
@@ -1526,7 +1527,7 @@ def _main():
 
     if not args.probe:
         print("%-8s %-7s %-16s %-6s %-8s %-9s %-9s %-7s %s" % (
-            "name", "kind", "host", "port", "group", "mode", "fetch", "error"
+            "name", "kind", "host", "port", "group", "mode", "fetch", "status", "error"
         ))
         for info in pool.status():
             print("%-8s %-7s %-16s %-6s %-8s %-9s %-9s %-7s %s" % (

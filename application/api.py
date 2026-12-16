@@ -775,7 +775,10 @@ def create_app(app_ctx) -> FastAPI:
         if not metrics_enabled(cfg):
             raise HTTPException(status_code=404, detail="metryki są wyłączone")
         if not metrics_open(cfg):
-            principal_of(request)
+            principal = principal_of(request, request.headers.get("x-api-key"),
+                                     request.headers.get("authorization"))
+            if principal is not None and not principal.allows("read"):
+                raise HTTPException(status_code=403, detail="brak uprawnień do metryk")
         return Response(content=render_metrics(app_ctx, cfg),
                         media_type="text/plain; version=0.0.4; charset=utf-8")
 

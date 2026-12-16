@@ -6,6 +6,7 @@ Grafany po stronie serwera. Weryfikację certyfikatu ustawia grafana.tls_verify.
 from __future__ import annotations
 
 import base64
+import re
 import ssl
 import urllib.error
 import urllib.request
@@ -22,6 +23,21 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
 def _config(ctx):
     """Zwraca sekcję grafana z konfiguracji."""
     return ((getattr(ctx, "cfg", {}) or {}).get("grafana") or {})
+
+
+# POST-y, których Grafana potrzebuje do samego wyświetlania paneli.
+READ_ONLY_POSTS = re.compile(
+    r"api/ds/query|api/frontend-metrics|"
+    r"api/datasources/(?:proxy/)?(?:uid/)?[\w-]+/(?:resources/)?api/v1/"
+    r"(?:query|query_range|series|labels|metadata)"
+)
+
+
+def is_read_only(method, path):
+    """Czy żądanie tylko czyta dane z Grafany."""
+    if method in ("GET", "HEAD", "OPTIONS"):
+        return True
+    return method == "POST" and bool(READ_ONLY_POSTS.fullmatch(path.strip("/")))
 
 
 def create_grafana_router(ctx, read_dependency):
@@ -68,12 +84,17 @@ def create_grafana_router(ctx, read_dependency):
 
         return await run_in_threadpool(_run)
 
-    async def _proxy(request: Request, path: str):
+    async def _proxy(request: Request, path: str, principal=None):
         """Przekazuje żądanie do Grafany i zwraca jej odpowiedź."""
         if not cfg.get("enabled", False) or not upstream:
             return JSONResponse({"error": "proxy Grafany jest wyłączone"}, status_code=503)
         if ".." in path:
             return JSONResponse({"error": "niedozwolona ścieżka"}, status_code=400)
+
+        if (principal is not None and not is_read_only(request.method, path)
+                and not principal.allows("admin")):
+            return JSONResponse({"error": "operacja zapisu wymaga uprawnienia admin"},
+                                status_code=403)
 
         url = upstream + subpath + ("/" + path if path else "/")
         if request.url.query:
@@ -109,15 +130,15 @@ def create_grafana_router(ctx, read_dependency):
         return Response(content=payload, status_code=status, headers=out)
 
     @router.api_route("/", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
-                      dependencies=[read_dependency], include_in_schema=False)
-    async def _root(request: Request):
+                      include_in_schema=False)
+    async def _root(request: Request, principal=read_dependency):
         """Obsługuje żądanie do głównej ścieżki Grafany."""
-        return await _proxy(request, "")
+        return await _proxy(request, "", principal)
 
     @router.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
-                      dependencies=[read_dependency], include_in_schema=False)
-    async def _any(request: Request, path: str):
+                      include_in_schema=False)
+    async def _any(request: Request, path: str, principal=read_dependency):
         """Obsługuje żądanie do dowolnej ścieżki Grafany."""
-        return await _proxy(request, path)
+        return await _proxy(request, path, principal)
 
     return router

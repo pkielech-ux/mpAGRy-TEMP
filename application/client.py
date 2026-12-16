@@ -3,7 +3,8 @@
 Kierunki ruchu i prędkości:
   * NE8000: Down = download/RX, Up = upload/TX,
   * NE8000 realtime: outbound = download, inbound = upload,
-  * accel: rx-bytes[-raw] = download/RX, tx-bytes[-raw] = upload/TX.
+  * accel: tx-bytes[-raw] = download/RX, rx-bytes[-raw] = upload/TX (liczone od strony serwera),
+  * RADIUS: acctoutputoctets = download/RX, acctinputoctets = upload/TX.
 
 backfill_from_raw() jest wspólna dla SSH, gNMI i danych odczytanych z cache.
 """
@@ -832,22 +833,22 @@ class ClientPPPoE:
                 return counter(direct)
             return counter(values.get(canonical_name))
 
-        self.rx_bytes = (
-                direct_counter("ip4-flw-dn-st-byt", "Down bytes number(high,low)")
-                + direct_counter("ip6-flw-dn-st-byt", "IPV6 Down bytes number(high,low)")
-        )
-        self.tx_bytes = (
-                direct_counter("ip4-flw-up-st-byt", "Up bytes number(high,low)")
-                + direct_counter("ip6-flw-up-st-byt", "IPV6 Up bytes number(high,low)")
-        )
-        self.rx_pkts = (
-                direct_counter("ip4-flw-dn-st-pkt", "Down packets number(high,low)")
-                + direct_counter("ip6-flw-dn-st-pkt", "IPV6 Down packets number(high,low)")
-        )
-        self.tx_pkts = (
-                direct_counter("ip4-flw-up-st-pkt", "Up packets number(high,low)")
-                + direct_counter("ip6-flw-up-st-pkt", "IPV6 Up packets number(high,low)")
-        )
+        # Pole jest nadpisywane tylko wtedy, gdy RAW zawiera licznik. RAW z accel
+        # nie ma tych kluczy, więc zostają wartości odczytane z urządzenia.
+        for attr, direction, unit, label in (
+                ("rx_bytes", "dn", "byt", "Down bytes"),
+                ("tx_bytes", "up", "byt", "Up bytes"),
+                ("rx_pkts", "dn", "pkt", "Down packets"),
+                ("tx_pkts", "up", "pkt", "Up packets"),
+        ):
+            sources = [
+                ("ip%s-flw-%s-st-%s" % (family, direction, unit),
+                 "%s%s number(high,low)" % (prefix, label))
+                for family, prefix in (("4", ""), ("6", "IPV6 "))
+            ]
+            if any(raw.get(name) is not None or values.get(canonical) is not None
+                   for name, canonical in sources):
+                setattr(self, attr, sum(direct_counter(*pair) for pair in sources))
 
         if self.state in (None, ""):
             state = str(values.get("State") or "").strip().lower()

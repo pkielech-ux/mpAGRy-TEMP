@@ -1,6 +1,6 @@
 = MPAGR - dokumentacja operacyjna =
 
-**Wersja dokumentu:** 1.2 (2026-12-16) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
+**Wersja dokumentu:** 1.3 (2026-12-16) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
 
 ----
 
@@ -438,7 +438,11 @@ Tryb ##columns##: aplikacja wywołuje ##gnmic get## osobno dla każdej kolumny t
 * ##gnmi.columns## zastępuje domyślną listę kolumn (bez wpisu używana jest lista wbudowana).
 * ##columns_qos: true## dodaje limity CIR/PIR, ##columns_flow: true## dodaje liczniki bajtów i pakietów.
 * Prędkości chwilowe wymagają kolumn ##ip4-acct-up-flw##, ##ip4-acct-dn-flw##, ##ip6-acct-up-flw##, ##ip6-acct-dn-flw## z ##access-user-aaa-info## (są w przykładowym configu).
-* Błąd kolumny wymaganej (login, adres IP, identyfikator sesji, QoS, liczniki) odrzuca cały odczyt.
+* Liczniki są czytane osobnymi zapytaniami (16 kolumn). Odczyt całej grupy ##access-user-flow-statistic-info## mocno obciąża router, więc trzeba go włączyć jawnie (##columns_flow_group: true##, także per router w ##gnmi.routers.<NAZWA>##). Słowa ##-hi## i ##-lo## są wtedy czytane w różnych chwilach, więc przy przepełnieniu młodszego słowa licznik może jednorazowo skoczyć o 4 GB.
+* Router potrafi zwrócić tylko część kolumny bez błędu. Kolumna z liczbą wpisów poniżej ##columns_min_ratio## (0,95) największej kolumny jest czytana ponownie (##columns_retries##, domyślnie 1).
+* Błąd lub niepełna kolumna wymagana (login, adres IP, identyfikator sesji, typ dostępu, QoS, liczniki) odrzuca cały odczyt. Do następnego udanego odczytu zostają poprzednie dane.
+
+Odczyt SSH odbywa się po interfejsach. Pełną tabelę jednym poleceniem czyta tylko jawne ##ssh_fetch_mode: "bulk"##; nie zalecamy tego na NE8000.
 
 Fragment rekordu (dane zanonimizowane):
 
@@ -482,6 +486,18 @@ accel-cmd show sessions ifname,inbound-if,username,calling-sid,ip,ip6,ip6-dp,rat
 {{/code}}
 
 Kolumna ##rate-limit## ma postać ##download/upload## w kb/s.
+
+=== 8.5 Kierunki ruchu ===
+
+W aplikacji (cache, historia, GUI, metryki) kierunki są liczone od strony klienta: **RX = pobieranie, TX = wysyłanie**.
+
+|=Źródło|=Pobieranie (RX)|=Wysyłanie (TX)
+|NE8000 liczniki|##Down bytes##, ##ip*-flw-dn-*##|##Up bytes##, ##ip*-flw-up-*##
+|NE8000 prędkości|##outbound##, ##ip*-acct-dn-flw##|##inbound##, ##ip*-acct-up-flw##
+|accel-ppp (liczy od strony serwera)|##tx-bytes##|##rx-bytes##
+|RADIUS ##radacct##|##acctoutputoctets##|##acctinputoctets##
+
+Próbki accel zapisane w ##session_history## przed wersją 1.3 mają RX i TX zamienione.
 
 ----
 
@@ -617,7 +633,7 @@ Pola ##api.keys[]##: ##id##, ##key##, ##sha256##, ##description##, ##team##, ##r
 |##radius_nas##|-|adres NAS dla CoA/Disconnect (aliasy: ##nas_ip##, ##nas##, ##coa_nas##, ##radius_host##, ##nasipaddress##)
 |##access_source##|##fetch_mode##|auto, telemetry, gnmi, ssh (rozdział 8.1)
 |##access_telemetry_max_age##|900|maksymalny wiek danych [s]
-|##ssh_fetch_mode##|interface|sposób odczytu SSH (alias: ##access_mode##)
+|##ssh_fetch_mode##|interface|interface, cid lub bulk (cała tabela); alias: ##access_mode##
 |##cid_workers##, ##cid_batch_size##, ##cid_batch_timeout##|1, 1, 30|odczyt SSH kolejką poleceń
 |##cid_log_every##, ##cid_source##, ##cid_filter_type##|500, pppoe, pppoe|parametry odczytu po CID
 |##poll_interval##|0|własny interwał (0 = każdy cykl)
@@ -698,6 +714,8 @@ Pola ##api.keys[]##: ##id##, ##key##, ##sha256##, ##description##, ##team##, ##r
 |##encoding##|json|kodowanie
 |##mode##|columns|columns (cykliczny ##get## po kolumnach) lub subskrypcja
 |##sample_interval##|300s|przerwa między odczytami
+|##columns_flow_group##|false|odczyt liczników jedną grupą
+|##columns_min_ratio##, ##columns_retries##|0.95, 1|kontrola kompletności kolumn
 |##columns##, ##columns_qos##, ##columns_flow##|lista wbudowana, true, true|zakres odczytu
 |##columns_timeout##|120s|limit pojedynczego ##gnmic get##
 |##subprocess_timeout##, ##preflight_timeout##|240, 20|limity procesu i testu połączenia [s]
@@ -708,13 +726,13 @@ Parametry z poziomu ##gnmi## można nadpisać w ##gnmi.routers.<NAZWA>##.
 
 === 10.14 ##history_db## i ##metrics## ===
 
-##history_db##: ##enabled## (true), ##database## (agry; **nazwa wpisu w ##mysql.*##**, a nie bazy), ##table## (session_history), ##flush_seconds## (60), ##retention_days## (30), ##prune_every## (3600). Odczyt historii korzysta na sztywno z ##agry.session_history##, więc nie zmieniaj ##database## i ##table##.
+##history_db##: ##enabled## (true), ##database## (agry; **nazwa wpisu w ##mysql.*##**, a nie bazy), ##table## (session_history), ##flush_seconds## (60), ##retention_days## (30), ##prune_every## (3600). Odczyt i zapis korzystają z tych samych ustawień.
 
-##metrics## (endpoint ##GET /metrics## dla Prometheusa): ##enabled## (true), ##open## (true), ##prefix## (mpagr), ##per_login## (true), ##include_ip##, ##include_kind##, ##include_counters## (false). Przy ##open: true## endpoint jest dostępny bez klucza i zawiera loginy, dlatego ogranicz dostęp firewallem. Ustawienie ##open: false## nie działa obecnie z kluczem w nagłówku (odpowiedź 401). Szczegóły i dashboard: ##docs/GRAFANA.md##.
+##metrics## (endpoint ##GET /metrics## dla Prometheusa): ##enabled## (true), ##open## (true), ##prefix## (mpagr), ##per_login## (true), ##include_ip##, ##include_kind##, ##include_counters## (false). Przy ##open: true## endpoint jest dostępny bez klucza i zawiera loginy, dlatego ogranicz dostęp firewallem. Przy ##open: false## wymagany jest klucz z zakresem ##read## (##X-API-Key## lub ##Authorization: Bearer##). Szczegóły i dashboard: ##docs/GRAFANA.md##.
 
 === 10.15 ##grafana## ===
 
-Proxy ##/grafana## (wbudowane w API): ##enabled##, ##public_path##, ##upstream##, ##upstream_subpath##, ##tls_verify##, ##ca_file##, ##timeout##, ##auth.mode## (none, basic, bearer). Panele w karcie klienta: ##url##, ##api_key##, ##org_id##, ##dashboard_uid##, ##dashboard_slug##, ##datasource_uid##, ##default_range##, ##refresh##, ##ranges##, ##panels[]## (##id##, ##title##, ##width##, ##height##).
+Proxy ##/grafana## (wbudowane w API): ##enabled##, ##public_path##, ##upstream##, ##upstream_subpath##, ##tls_verify##, ##ca_file##, ##timeout##, ##auth.mode## (none, basic, bearer). Rola z samym ##read## może tylko czytać (GET oraz zapytania paneli); pozostałe operacje wymagają ##admin##. Zapytania paneli wykonuje konto proxy, dlatego powinno mieć w Grafanie rolę Viewer. Panele w karcie klienta: ##url##, ##api_key##, ##org_id##, ##dashboard_uid##, ##dashboard_slug##, ##datasource_uid##, ##default_range##, ##refresh##, ##ranges##, ##panels[]## (##id##, ##title##, ##width##, ##height##).
 
 ----
 
@@ -732,7 +750,15 @@ Proxy ##/grafana## (wbudowane w API): ##enabled##, ##public_path##, ##upstream##
 |brak prędkości i liczników|##columns_flow: false## lub brak kolumn ##*-acct-*-flw##|uzupełnij ##gnmi.columns##
 |sesje accel znikają z cache|router pominięty przez ##poll_interval## bez podstawienia|##RouterPool._last## trzyma migawkę; sprawdź ##/diag/refresh##
 
-=== 11.1 Przydatne polecenia ===
+=== 11.1 Ignorowane różnice ===
+
+##GET /diff## zwraca w ##ignored_stats## liczbę pominiętych sesji według routera, różniących się pól i powodu, a w ##ignored## (pierwsze 200) wartości z routera i z bazy. Brak IPv6 lub PD na routerze przy wpisie w bazie jest akceptowany.
+
+{{code language="bash"}}
+curl -s -H "X-API-Key: $KEY" $URL/diff | jq '.ignored_stats, .ignored[:10]'
+{{/code}}
+
+=== 11.2 Przydatne polecenia ===
 
 {{code language="bash"}}
 # status bez API
@@ -887,7 +913,7 @@ Wybór metody: ##auto## = accel -> telnet, NE8000 -> ssh. Jawne ##radius## dzia�
 
 == 16. Porządki: elementy zbędne i zdublowane ==
 
-Stan po przeglądzie z 2026-12-16. Poza usunięciem pakietu ##booktype## nic z tej listy nie zostało jeszcze skasowane.
+Stan po przeglądzie z 2026-12-16 (wersja 1.3). Poza usunięciem pakietu ##booktype## nic z tej listy nie zostało jeszcze skasowane.
 
 === 16.1 Klucze konfiguracji do usunięcia (kod ich nie odczytuje lub nie używa) ===
 
@@ -914,7 +940,6 @@ Stan po przeglądzie z 2026-12-16. Poza usunięciem pakietu ##booktype## nic z t
 
 |=Co|=Gdzie|=Propozycja
 |dni historii radacct|##radius.radacct_days##, ##pppoe.diagnostics.radacct_days##|jeden klucz
-|##timeline_fallback_days##, ##action_limit##|przypisywane dwukrotnie w ##diagnostics.py##, druga wartość nadpisuje config|usunąć drugie przypisanie
 |historia sesji|##pppoe.history## (odczyt) i ##history_db## (zapis)|jedna sekcja
 |adres Grafany|##grafana.url## i ##grafana.upstream##|jeden adres
 |wiek danych telemetrycznych|##router.<NAZWA>.access_telemetry_max_age## i ##pppoe.access_telemetry_max_age##|tylko w ##router##

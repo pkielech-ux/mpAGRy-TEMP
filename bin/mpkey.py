@@ -96,8 +96,8 @@ def cmd_list(args):
                      (entry.get("description") or "")[:34]))
     legacy = (cfg.get("api") or {}).get("token")
     if legacy:
-        print("\nUwaga: 'api.token' (%s...) nie jest już używany, dodaj go jako wpis "
-              "w api.keys" % str(legacy)[:6])
+        print("\nUwaga: 'api.token' nie jest już używany, dodaj go jako wpis "
+              "w api.keys")
     return 0
 
 

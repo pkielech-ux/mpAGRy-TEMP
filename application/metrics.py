@@ -113,9 +113,9 @@ def _delta_rate(key, rx, tx):
     if dt < 2 or dt > 3600:
         return None, None
 
-    # rx to ruch od klienta (upload), tx to ruch do klienta (download).
-    up = (rx - prev_rx) * 8 / dt / 1000 if rx >= prev_rx else 0.0
-    dl = (tx - prev_tx) * 8 / dt / 1000 if tx >= prev_tx else 0.0
+    # rx to ruch do klienta (download), tx to ruch od klienta (upload).
+    dl = (rx - prev_rx) * 8 / dt / 1000 if rx >= prev_rx else 0.0
+    up = (tx - prev_tx) * 8 / dt / 1000 if tx >= prev_tx else 0.0
     return max(0.0, dl), max(0.0, up)
 
 

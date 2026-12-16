@@ -339,11 +339,8 @@ class Diagnostics:
         self.ctx = ctx
         self.logger = logger
         cfg = ((getattr(ctx, "cfg", {}) or {}).get("pppoe") or {})
-        diag_cfg = cfg.get("diagnostics") or {}
-        self.timeline_fallback_days = int(
-            diag_cfg.get("timeline_fallback_days", 30)
-        )
-        self.action_limit = int(diag_cfg.get("action_limit", 100))
+        # Wartości z pppoe.diagnostics mają pierwszeństwo przed wpisami wprost w pppoe.
+        cfg = {**cfg, **(cfg.get("diagnostics") or {})}
 
         self.nat444_days = int(cfg.get("nat444_days", 7))
         self.radacct_days = int(cfg.get("radacct_days", 60))
