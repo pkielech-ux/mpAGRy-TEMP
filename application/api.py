@@ -261,8 +261,21 @@ def create_app(app_ctx) -> FastAPI:
 
     @api.get("/config/routers", dependencies=[read])
     def config_routers():
-        """Zwraca listę skonfigurowanych routerów."""
-        return {"routers": diag.routers()}
+        """Zwraca routery z konfiguracji i z pamięci sesji wraz z liczbą sesji."""
+        counts = {}
+        for item in cache.snapshot().values():
+            if item.get("router"):
+                counts[item["router"]] = counts.get(item["router"], 0) + 1
+        routers = [{**r, "sessions": counts.pop(r["name"], 0)} for r in diag.routers()]
+        # Router usunięty z konfiguracji może jeszcze mieć sesje w pamięci.
+        routers += [{"name": name, "host": "", "sessions": count}
+                    for name, count in sorted(counts.items())]
+        return {"routers": routers}
+
+    @api.get("/diag/interfaces", dependencies=[read])
+    def diag_interfaces(router: Optional[str] = None):
+        """Zwraca interfejsy z opisami i liczbą sesji, opcjonalnie dla jednego routera."""
+        return {"interfaces": diag.interfaces(router)}
 
     # Sesje
     @api.get("/sessions", dependencies=[read])
@@ -277,7 +290,10 @@ def create_app(app_ctx) -> FastAPI:
                 session = {**session, "raw": {}}
             return {"count": 1 if session else 0, "sessions": [session] if session else []}
         if login:
-            found = [{**s, "raw": {}} for s in cache.by_login(login)]
+            found = [{**s, "raw": {}} for s in cache.by_login(login)
+                     if (not router or str(s.get("router")) == router)
+                     and (access_type not in ("pppoe", "ipoe")
+                          or ("ipoe" if s.get("access_type") == "ipoe" else "pppoe") == access_type)]
             return {"count": len(found), "sessions": found[:limit]}
         items = list((cache.all() if include_raw else cache.snapshot()).values())
         if router:

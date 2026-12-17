@@ -17,6 +17,23 @@ tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
 .mark.info{border-color:#58a6ff;color:#58a6ff;font-weight:400}
 .mark.none{border-color:#30363d;color:#8b949e;font-weight:400}
 .mark.ipoe{border-color:#2dd4bf;color:#2dd4bf}
+.acwrap{position:relative;display:inline-block}
+.aclist{position:absolute;top:calc(100% + 4px);left:0;z-index:20;width:max-content;min-width:100%;max-width:min(560px,92vw);max-height:340px;overflow:auto;background:var(--panel);border:1px solid var(--bd);border-radius:6px;box-shadow:0 8px 24px #0009}
+.aclist div{display:flex;gap:10px;align-items:baseline;padding:5px 10px;cursor:pointer;white-space:nowrap}
+.aclist div.on,.aclist div:hover{background:#1f6feb33}
+.aclist b{min-width:130px;font-weight:600}
+.aclist span{flex:1;overflow:hidden;text-overflow:ellipsis}
+.aclist small{color:var(--dim)}
+.aclist p{margin:0;padding:8px 10px;color:var(--dim)}
+.typegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.typecard{text-align:center;border:1px solid var(--bd);border-radius:8px;padding:10px 6px;background:var(--panel)}
+.typecard.sum{border-color:#58a6ff66}
+.typecard svg .dnum{fill:var(--fg);font-weight:700}
+.typecard svg .dsub{fill:var(--dim);font-size:11px}
+.typecard h4{margin:0 0 6px;font-size:13px}
+.typecard .row{display:flex;justify-content:center;gap:6px;align-items:center;font-size:12px;margin-top:3px}
+.typecard .row i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.typecard .row small{color:var(--dim)}
 .seg{display:inline-flex;border:1px solid var(--bd);border-radius:999px;overflow:hidden}
 .seg button{background:var(--panel);border:0;border-right:1px solid var(--bd);color:var(--dim);padding:5px 14px;font:inherit;cursor:pointer}
 .seg button:last-child{border-right:0}
@@ -431,6 +448,28 @@ function chartDonut(title, items){
     `<div class="legend2">${legend||'<span class="dim">brak danych</span>'}</div></div></div>`;
 }
 
+/* Udział PPPoE i IPoE: razem i dla każdego routera. */
+function typeDonut(name, total, ipoe, cls){
+  const R=42, C=2*Math.PI*R, pppoe=total-ipoe;
+  /* mały udział też musi być widoczny na pierścieniu */
+  const part=!ipoe?0:!pppoe?C:Math.min(Math.max(ipoe/total*C,6),C-6);
+  const ring=(color,len,off,label)=>len?`<circle r="${R}" cx="52" cy="52" fill="none" stroke="${color}" stroke-width="11" `+
+    `stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-off}" transform="rotate(-90 52 52)"><title>${label}</title></circle>`:'';
+  const line=(color,label,n)=>`<div class="row"><i style="background:${color}"></i>${label} <b>${n}</b>`+
+    `<small>${total?(n/total*100).toFixed(1):'0.0'}%</small></div>`;
+  return `<div class="typecard${cls||''}"><h4>${esc(name)}</h4><svg viewBox="0 0 104 104" width="104" height="104">`+
+    (total?'':`<circle r="${R}" cx="52" cy="52" fill="none" stroke="#30363d" stroke-width="11"/>`)+
+    ring('#58a6ff',C-part,0,'PPPoE: '+pppoe)+ring('#2dd4bf',part,C-part,'IPoE: '+ipoe)+
+    `<text x="52" y="52" text-anchor="middle" class="dnum" style="font-size:17px">${total}</text>`+
+    `<text x="52" y="67" text-anchor="middle" class="dsub">sesji</text></svg>`+
+    line('#58a6ff','PPPoE',pppoe)+line('#2dd4bf','IPoE',ipoe)+'</div>';
+}
+function chartTypes(x){
+  return '<div class="card"><h3 style="margin-top:0">Sesje PPPoE i IPoE</h3><div class="typegrid">'+
+    typeDonut('Wszystkie routery', x.sessions||0, x.ipoe||0, ' sum')+
+    (x.routers||[]).map(r=>typeDonut(r.name, r.sessions||0, r.ipoe||0)).join('')+'</div></div>';
+}
+
 function parseBytes(txt){
   if(txt===null||txt===undefined) return 0;
   const m=String(txt).trim().match(/^([\d.,]+)\s*(B|KiB|MiB|GiB|TiB|PiB)?/i);
@@ -644,6 +683,8 @@ function drawStats(el, stats){
   el.innerHTML=statsSummary(stats)+
     '<div class="grid2" style="margin-top:8px">'+
       chartDonut('Sesje według routera', rows('routery').map(r=>[r[0], Number(r[3])||0]))+
+      chartTypes(x)+'</div>'+
+    '<div class="grid2" style="margin-top:12px">'+
       chartTop('Najwięcej pobranych danych (top 10)', rows('top 10 rx'), '', table('top 10 rx').marks)+
       chartTop('Najwięcej wysłanych danych (top 10)', rows('top 10 tx'), 'p', table('top 10 tx').marks)+'</div>'+
     '<div class="grid2" style="margin-top:12px">'+
@@ -958,9 +999,71 @@ function options(list,selected){
 }
 
 function routerOptions(){
-  return '<select id="rw"><option value="">(wszystkie)</option>'+
-    ((window._routers)||[]).map(r=>`<option value="${esc(r.name)}">${esc(r.name)} (${esc(r.host)})</option>`).join('')+
+  return '<select id="rw" title="pokaż sesje z jednego routera"><option value="">Router: wszystkie</option>'+
+    ((window._routers)||[]).map(r=>`<option value="${esc(r.name)}" title="${esc(r.host||'brak w konfiguracji')}">`+
+      `${esc(r.name)}${r.sessions===undefined?'':' · '+r.sessions}</option>`).join('')+
     '</select>';
+}
+
+/* Podpowiedzi interfejsów w wyszukiwarce sesji (nazwy i opisy z routerów). */
+async function ifaceList(){
+  const c=window._ifaces;
+  if(c&&Date.now()-c.at<60000) return c.items;
+  try{
+    const d=await api('/diag/interfaces');
+    window._ifaces={at:Date.now(),items:d.interfaces||[]};
+  }catch(e){ return []; }
+  return window._ifaces.items;
+}
+
+function ifaceSuggest(){
+  const input=$('#m'), field=$('#f'), box=$('#ac'), rw=$('#rw');
+  let hits=[], pos=-1;
+  const close=()=>{ box.hidden=true; pos=-1; };
+  const pick=i=>{
+    const x=hits[i];
+    if(!x) return;
+    input.value=shortIface(x.name);
+    if(rw) rw.value=x.router;      /* ta sama nazwa bywa na kilku routerach */
+    close(); window._sess.page=1; runShow(null);
+  };
+  const draw=()=>{
+    box.innerHTML=hits.length?hits.map((x,i)=>
+      `<div data-i="${i}" class="${i===pos?'on':''}" title="${esc(x.name)}"><b>${esc(shortIface(x.name))}</b>`+
+      `<span>${esc(x.description)}</span><small>${esc(x.router)} · sesje: ${x.sessions}</small></div>`).join('')
+      :'<p>brak pasujących interfejsów</p>';
+    box.querySelectorAll('[data-i]').forEach(n=>n.onmousedown=ev=>{ev.preventDefault();pick(+n.dataset.i);});
+    const on=box.querySelector('.on');
+    if(on) on.scrollIntoView({block:'nearest'});
+  };
+  const open=async()=>{
+    if(field.value!=='if') return close();
+    const items=await ifaceList();
+    if(field.value!=='if'||document.activeElement!==input) return;
+    const text=input.value.trim().toLowerCase();
+    const router=rw?rw.value:'';
+    hits=items.filter(x=>(!router||x.router===router)&&
+      (!text||[x.name,shortIface(x.name),x.description,x.router].join(' ').toLowerCase().includes(text))).slice(0,300);
+    pos=-1; box.hidden=false; draw();
+  };
+  input.oninput=open;
+  input.onfocus=open;
+  input.onblur=close;
+  input.onkeydown=ev=>{
+    if(box.hidden) return;
+    if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
+      ev.preventDefault();
+      pos=Math.max(0,Math.min(hits.length-1,pos+(ev.key==='ArrowDown'?1:-1))); draw();
+    }else if(ev.key==='Enter'&&pos>=0){ ev.preventDefault(); pick(pos); }
+    else if(ev.key==='Escape'||ev.key==='Enter') close();
+  };
+  field.onchange=()=>{
+    input.value='';
+    input.placeholder=field.value==='if'?'nazwa lub opis interfejsu':'fraza (puste = wszystkie)';
+    close();
+    if(field.value==='if') input.focus();
+  };
+  return close;
 }
 
 const views={
@@ -970,6 +1073,8 @@ const views={
     if(CURRENT_VIEW==='stats') drawStats(el,d);
   },
    sessions: async el=>{
+    await loadRouters();           /* aktualne liczby sesji przy routerach */
+    if(CURRENT_VIEW!=='sessions') return;
     el.innerHTML=`
       <form id="fsess">
         <span class="seg" id="atype">
@@ -984,7 +1089,8 @@ const views={
             ['band','Prędkość (kbit/s)'],['state','Stan sesji']],'login')}
         </select>
 
-        <input id="m" placeholder="fraza (puste = wszystkie)" size="24">
+        <span class="acwrap"><input id="m" placeholder="fraza (puste = wszystkie)" size="30" autocomplete="off">
+          <div class="aclist" id="ac" hidden></div></span>
         ${routerOptions()}
 
         <label class="dim">pokaż
@@ -1019,6 +1125,9 @@ const views={
     });
     bind('#fsess','onsubmit',ev=>{window._sess.page=1;return runShow(ev);});
     bind('#n','onchange',()=>{window._sess.page=1;runShow(null);});
+    bind('#rw','onchange',()=>{window._sess.page=1;runShow(null);});
+    window._ifaces=null;
+    ifaceSuggest();
 
     bind('#select-visible','onclick',()=>{
       document.querySelectorAll('.chk').forEach(c=>{c.checked=true;});
@@ -1249,7 +1358,7 @@ async function runShow(ev){
             extra=markBadges(r.marks,'ipv6_none_pd')+markBadges(r.marks,'ipv6_unused_pd')+markBadges(r.marks,'ipv6_mismatch_pd');
           let value=esc(r[c[0]]);
           if(c[0]==='band') value=bandHtml(r.band,isBlocked(r.marks));
-          else if(c[0]==='iface') value=`<span title="${esc(r.iface)}">${esc(shortIface(r.iface))}</span>`;
+          else if(c[0]==='iface') value=`<span title="${esc([r.vlan,r.iface,r.iface_descr].filter(Boolean).join(' · '))}">${esc(shortIface(r.vlan||r.iface))}</span>`;
           return `<td>${value}${extra}</td>`;
         }).join('')+
         `<td class="c"><div class="rowacts">${methodButtons(r)}`+

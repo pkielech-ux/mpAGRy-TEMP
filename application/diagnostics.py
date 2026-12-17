@@ -23,6 +23,9 @@ from .client import ClientPPPoE
 
 
 
+# Podinterfejsy dostępowe NE8000 (strona klientów).
+ACCESS_IFACE_RE = re.compile(r"^virtual-ethernet\d+/\d+/2\.\d+$")
+
 SHOW_FIELDS = {
     "ip": "pppoe_ip",
     "login": "username",
@@ -349,6 +352,22 @@ def _action_error(item):
     return ""
 
 
+def _session_iface(session):
+    """Interfejs sesji z cache: dla accel VLAN (inbound-if), dla NE8000 iface."""
+    if str(session.get("router_kind") or "").lower() == "accel":
+        raw = session.get("raw") or {}
+        parent = raw.get("inbound_if") or raw.get("inbound-if")
+        if parent and parent != "-":
+            return str(parent).lower()
+    return str(session.get("iface") or "").lower()
+
+
+def _natural(text):
+    """Klucz sortowania, w którym .29 stoi przed .2994."""
+    return [(0, int(part)) if part.isdigit() else (1, part)
+            for part in re.split(r"(\d+)", str(text))]
+
+
 def _parent_interface(client):
     """Zwraca interfejs nadrzędny sesji do statystyk.
 
@@ -613,6 +632,42 @@ class Diagnostics:
         except Exception:
             return "?"
 
+    def _descriptions(self, router_name):
+        """Zwraca opisy interfejsów routera wczytane przy starcie ({nazwa: opis})."""
+        getter = getattr(getattr(self.ctx, "routers", None), "get", None)
+        router = getter(router_name) if callable(getter) else None
+        return getattr(router, "interface_descriptions", None) or {}
+
+    def interfaces(self, router=None):
+        """Zwraca interfejsy do podpowiedzi: dostępowe NE8000 i te, na których są sesje."""
+        wanted = (self.router_name(router) or router or "").lower()
+        found = {}
+
+        def entry(router_name, iface):
+            """Zwraca wpis listy dla pary router i interfejs."""
+            return found.setdefault((router_name, iface), {
+                "router": router_name, "name": iface, "sessions": 0,
+                "description": self._descriptions(router_name).get(iface, "")})
+
+        for info in self.routers():
+            name = info.get("name")
+            if wanted and str(name).lower() != wanted:
+                continue
+            for iface in self._descriptions(name):
+                # Sesje PPPoE i IPoE trafiają na podinterfejsy dostępowe /2.
+                if ACCESS_IFACE_RE.match(iface):
+                    entry(name, iface)
+        for session in self._sessions().values():
+            if not isinstance(session, dict):
+                continue
+            name = session.get("router")
+            iface = _session_iface(session)
+            if not name or not iface or (wanted and str(name).lower() != wanted):
+                continue
+            entry(name, iface)["sessions"] += 1
+        return sorted(found.values(),
+                      key=lambda item: (item["router"], _natural(item["name"])))
+
     def _match(self, field="login", match="", router=None):
         """Zwraca sesje z cache, których pole zawiera podany tekst."""
         key = str(field or "login").strip().lower()
@@ -633,6 +688,13 @@ class Diagnostics:
         router_needle = str(router_resolved or "").lower() or None
         found = []
 
+        exact_iface = False
+        if attr == "iface" and needle:
+            if re.match(r"ve\d", needle):
+                needle = "virtual-ethernet" + needle[2:]
+            # Pełna nazwa interfejsu trafia tylko w niego (0/1/2.29 to nie 0/1/2.2994).
+            exact_iface = any(item["name"] == needle for item in self.interfaces())
+
         for session in self._sessions().values():
             if not isinstance(session, dict):
                 continue
@@ -643,7 +705,18 @@ class Diagnostics:
                 found.append(session)
                 continue
 
+            if exact_iface:
+                if needle in (_session_iface(session),
+                              str(session.get("iface") or "").lower()):
+                    found.append(session)
+                continue
+
             values = [session.get(attr)] if attr else list(session.values())
+            if attr == "iface":
+                # Interfejs sesji, VLAN accela i opis interfejsu z routera.
+                parent = _session_iface(session)
+                values += [parent,
+                           self._descriptions(session.get("router")).get(parent, "")]
             nested = session.get("db")
             if attr and isinstance(nested, dict):
                 values.append(nested.get(attr))
@@ -1143,6 +1216,10 @@ class Diagnostics:
         for session in sessions[offset:offset + limit]:
             session = dict(session)
             session["marks"] = self._marks(self._to_client(session))
+            parent = _session_iface(session)
+            if parent != str(session.get("iface") or "").lower():
+                session["vlan"] = parent
+            session["iface_descr"] = self._descriptions(session.get("router")).get(parent, "")
             if not include_raw:
                 session["raw"] = {}
             returned.append(session)

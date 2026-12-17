@@ -19,7 +19,8 @@ import threading
 import time
 
 from .huawei_access import (normalize_interface, parse_brief_users,
-                            parse_interface_brief_up)
+                            parse_interface_brief_up,
+                            parse_interface_descriptions)
 from .netnorm import AccessUsers
 
 import paramiko
@@ -595,6 +596,20 @@ class Router:
             self._ensure()
             self._chan.send(command + "\n")
             return self._read_until_prompt(timeout or self.command_timeout)
+
+    def load_interface_descriptions(self):
+        """Czyta opisy interfejsów do pamięci (podpowiedzi w konsoli web)."""
+        found = {}
+        for kind in ("Virtual-Ethernet", "Eth-Trunk"):
+            raw = self.send_command(
+                "display interface description %s full-name" % kind,
+                timeout=getattr(self, "brief_timeout", self.command_timeout))
+            found.update(parse_interface_descriptions(raw))
+        if not found:
+            raise ValueError("polecenie nie zwróciło żadnego interfejsu")
+        self.interface_descriptions = found
+        self.logger.display("1v", "opisy interfejsów: %d" % len(found), self.name)
+        return len(found)
 
     def send_commands_batch(self, commands, timeout=None):
         """Wysyła kilka poleceń naraz i zwraca ich łączny wynik."""
@@ -1509,6 +1524,22 @@ class RouterPool:
                 % ", ".join(skipped), "ROUTER",
             )
         return clients, failed
+
+    def load_interface_descriptions(self, attempts=12, pause=300):
+        """Czyta opisy interfejsów z NE8000; po błędzie ponawia co pause sekund."""
+        pending = self.by_kind("huawei")
+        for attempt in range(attempts):
+            failed = []
+            for router in pending:
+                try:
+                    router.load_interface_descriptions()
+                except Exception as exc:
+                    self.logger.display("e3", "opisy interfejsów: %s" % exc, router.name)
+                    failed.append(router)
+            pending = failed
+            if not pending or attempt == attempts - 1:
+                break
+            time.sleep(pause)
 
     def poll_all(self, client_cls=ClientPPPoE, ip6_network=None):
         """Odczytuje wszystkie routery z pominięciem poll_interval."""

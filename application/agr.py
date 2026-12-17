@@ -166,7 +166,7 @@ class MPAGR:
             try:
                 band_down, band_up = (int(x) for x in str(client.get("band")).split("/")[:2])
             except (TypeError, ValueError):
-                raise ValueError("brak prędkości w payloadzie i w cache")
+                raise ValueError("brak prędkości w cache (np. sesja IPoE), podaj down i up")
             down = band_down if down is None else down
             up = band_up if up is None else up
         action = Action(
@@ -421,6 +421,9 @@ class MPAGR:
         self.spawn("PPPoE_WATCH", self.ppp.pppoe_watch)
         self.spawn("JOBS", self.jobs.worker)
         self.gnmi.start()
+        # Jednorazowy odczyt w tle; wątek kończy się po wczytaniu opisów.
+        threading.Thread(target=self.routers.load_interface_descriptions,
+                         name="IFACE_DESCR", daemon=True).start()
 
         sleep_time = int(self.cfg.get("sleep_time", 90))
         self.logger.display("p1", f"start pętli głównej (sleep_time={sleep_time}s)", "MAIN")

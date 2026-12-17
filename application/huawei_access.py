@@ -94,6 +94,20 @@ def parse_interface_brief_up(raw):
 
     return sorted(interfaces, key=_iface_sort_key)
 
+IFACE_DESCR_RE = re.compile(r"^((?:Virtual-Ethernet|Eth-Trunk)\S+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$", re.I)
+
+
+def parse_interface_descriptions(raw):
+    """Parsuje 'display interface description' na {nazwa: opis} (nazwy małymi literami)."""
+    result = {}
+    for line in (raw or "").splitlines():
+        match = IFACE_DESCR_RE.match(line.strip())
+        if match:
+            name = normalize_interface(match.group(1)).lower()
+            result[name] = (match.group(4) or "").strip()
+    return result
+
+
 def _usable_ipv4(value):
     """Sprawdza, czy adres nadaje się na klucz sesji (adresy zastępcze są odrzucane)."""
     if value is None:
