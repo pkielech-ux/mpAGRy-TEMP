@@ -980,6 +980,7 @@ class Diagnostics:
                 _human_bytes(item["rx"]),
                 _human_bytes(item["tx"]),
                 ",".join(sorted(item["band"])) or "-",
+                self._descriptions(router).get(iface.lower(), ""),
             ]
             for (router, iface), item in sorted(
                 interfaces.items(), key=lambda pair: (pair[0][0], pair[0][1])
@@ -1069,7 +1070,7 @@ class Diagnostics:
                 ),
                 _table(
                     "Interfejsy",
-                    ["router", "interfejs", "sesje", "rx", "tx", "band"],
+                    ["router", "interfejs", "sesje", "rx", "tx", "band", "opis"],
                     interface_rows,
                     align={"sesje": "r"},
                 ),
@@ -1550,6 +1551,8 @@ class Diagnostics:
                 ("ip (framed)", client.pppoe_ip),
                 ("MAC", getattr(client, "mac", None)),
                 ("interfejs", _parent_interface(client)),
+                ("opis interfejsu", self._descriptions(client.router).get(
+                    str(_parent_interface(client)).lower()) or "-"),
                 ("router", getattr(client, "router", None)),
                 ("stan", getattr(client, "state", None)),
                 ("blokada", "TAK - %s" % blocked["title"] if blocked else "nie"),
@@ -1666,6 +1669,8 @@ class Diagnostics:
                 connected_at=connected_at, nat_active=nat_active,
                 customer=self._customer_block(customer)["items"] if customer else None,
             ))
+            result["cards"][-1]["interface_descr"] = self._descriptions(client.router).get(
+                str(_parent_interface(client)).lower(), "")
 
             if hist:
                 result["tables"].append(

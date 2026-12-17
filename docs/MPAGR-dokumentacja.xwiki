@@ -1,6 +1,6 @@
 = MPAGR - dokumentacja operacyjna =
 
-**Wersja dokumentu:** 1.6 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
+**Wersja dokumentu:** 1.7 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
 
 ----
 
@@ -1046,8 +1046,8 @@ Górny pasek pokazuje liczbę sesji, wiek ostatniego odczytu, liczbę zadań w k
 === Widok Statystyki ===
 
 * Kafle: aktywne sesje, klienci w blokadzie, IPv6 ND i PD, transfer łączny.
-* Wykresy: sesje według routera, podział PPPoE / IPoE (razem i dla każdego routera), największe pobieranie i wysyłanie, czas trwania sesji, akcje z 24 godzin, sesje według prędkości.
-* „Sesje na interfejsach”: karta na router z liczbą sesji i transferem na interfejs. Długości pasków są porównywalne między routerami.
+* Wykresy: sesje PPPoE i IPoE (razem i dla każdego routera), największe pobieranie i wysyłanie, czas trwania sesji, akcje z 24 godzin, sesje według prędkości.
+* „Sesje na interfejsach”: karta na router z liczbą sesji, transferem i opisem każdego interfejsu. Długości pasków są porównywalne między routerami.
 
 === Widok Sesje ===
 
@@ -1061,7 +1061,7 @@ Górny pasek pokazuje liczbę sesji, wiek ostatniego odczytu, liczbę zadań w k
 
 === Widok Klient ===
 
-Podaj login lub IP. Karta pokazuje prędkość (router i baza), bieżące obciążenie, transfer w sesji, dane sesji, adresy i abonenta, a pod nią historię sesji, NAT444 i reguły firewalla. Pole „dni” ogranicza historię; dla dłuższej sesji jest ona liczona od zalogowania. Dla klienta offline widać ostatnią sesję.
+Podaj login lub IP. Karta pokazuje prędkość (router i baza), bieżące obciążenie, transfer w sesji, dane sesji (z opisem interfejsu z routera), adresy i abonenta, a pod nią historię sesji, NAT444 i reguły firewalla. Pole „dni” ogranicza historię; dla dłuższej sesji jest ona liczona od zalogowania. Dla klienta offline widać ostatnią sesję.
 
 === Widok Oś czasu ===
 

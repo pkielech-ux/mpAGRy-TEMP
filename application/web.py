@@ -25,7 +25,8 @@ tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
 .aclist span{flex:1;overflow:hidden;text-overflow:ellipsis}
 .aclist small{color:var(--dim)}
 .aclist p{margin:0;padding:8px 10px;color:var(--dim)}
-.typegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.ifdescr{font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.typegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .typecard{text-align:center;border:1px solid var(--bd);border-radius:8px;padding:10px 6px;background:var(--panel)}
 .typecard.sum{border-color:#58a6ff66}
 .typecard svg .dnum{fill:var(--fg);font-weight:700}
@@ -136,18 +137,6 @@ pre{background:#0d1117;border:1px solid var(--bd);padding:10px;overflow:auto;bor
   .chart .row{grid-template-columns:minmax(0,1.2fr) 1.4fr 92px}
 }
 /* Widok stats: wykres kołowy, lista interfejsów, top RX/TX. */
-.donut-wrap{display:flex;gap:16px;align-items:center}
-.donut-wrap svg{flex:0 0 140px}
-.donut-wrap .dnum{fill:var(--fg);font-size:24px;font-weight:700}
-.donut-wrap .dsub{fill:var(--dim);font-size:11px}
-.legend2{display:flex;flex-direction:column;gap:3px;font-size:12px;
-  max-height:190px;overflow:auto;flex:1;min-width:0}
-.legend2 .lg{display:grid;grid-template-columns:10px minmax(0,1fr) auto 46px;
-  gap:8px;align-items:center}
-.legend2 .lg i{width:10px;height:10px;border-radius:3px}
-.legend2 .nm{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.legend2 .vv{font-weight:600}
-.legend2 .pc{color:var(--dim);text-align:right}
 
 .trow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) 84px;
   gap:8px;align-items:center;margin:2px 0}
@@ -171,18 +160,6 @@ pre{background:#0d1117;border:1px solid var(--bd);padding:10px;overflow:auto;bor
 .ibar i{display:block;height:11px;background:#0f766e;border-radius:3px}
 .icount{text-align:right;font-weight:600}
 button.tiny{padding:2px 9px;font-size:11px}
-.donut-wrap{display:flex;gap:16px;align-items:center}
-.donut-wrap svg{flex:0 0 140px}
-.donut-wrap .dnum{fill:var(--fg);font-size:24px;font-weight:700}
-.donut-wrap .dsub{fill:var(--dim);font-size:11px}
-.legend2{display:flex;flex-direction:column;gap:3px;font-size:12px;
-  max-height:190px;overflow:auto;flex:1;min-width:0}
-.legend2 .lg{display:grid;grid-template-columns:10px minmax(0,1fr) auto 46px;
-  gap:8px;align-items:center}
-.legend2 .lg i{width:10px;height:10px;border-radius:3px}
-.legend2 .nm{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.legend2 .vv{font-weight:600}
-.legend2 .pc{color:var(--dim);text-align:right}
 .trow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) 84px;
   gap:8px;align-items:center;margin:2px 0}
 .tname{display:flex;flex-direction:column;min-width:0}
@@ -418,36 +395,6 @@ function render(data,el){
 }
 
 /* Wykresy */
-const DONUT_COLORS=['#1f6feb','#238636','#8957e5','#d29922','#0ea5a5',
-                    '#db6d28','#a371f7','#3fb950','#f85149','#58a6ff',
-                    '#bc8cff','#e3b341'];
-
-function chartDonut(title, items){
-  const data=(items||[]).map(x=>({label:String(x[0]??''), value:Number(x[1])||0}))
-    .filter(x=>x.value>0).sort((a,b)=>b.value-a.value);
-  const total=data.reduce((s,x)=>s+x.value,0);
-  const R=54, C=2*Math.PI*R;
-  let off=0, arcs='';
-  data.forEach((x,i)=>{
-    const len=(x.value/(total||1))*C;
-    arcs+=`<circle r="${R}" cx="70" cy="70" fill="none"
-      stroke="${DONUT_COLORS[i%DONUT_COLORS.length]}" stroke-width="22"
-      stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-off}"
-      transform="rotate(-90 70 70)"><title>${esc(x.label)}: ${x.value}</title></circle>`;
-    off+=len;
-  });
-  const legend=data.map((x,i)=>
-    `<div class="lg"><i style="background:${DONUT_COLORS[i%DONUT_COLORS.length]}"></i>`+
-    `<span class="nm" title="${esc(x.label)}">${esc(x.label)}</span>`+
-    `<span class="vv">${x.value}</span>`+
-    `<span class="pc">${total?(x.value/total*100).toFixed(1):0}%</span></div>`).join('');
-  return `<div class="card"><h3 style="margin-top:0">${esc(title)}</h3>`+
-    `<div class="donut-wrap"><svg viewBox="0 0 140 140" width="140" height="140">${arcs}`+
-    `<text x="70" y="66" text-anchor="middle" class="dnum">${total}</text>`+
-    `<text x="70" y="84" text-anchor="middle" class="dsub">sesji</text></svg>`+
-    `<div class="legend2">${legend||'<span class="dim">brak danych</span>'}</div></div></div>`;
-}
-
 /* Udział PPPoE i IPoE: razem i dla każdego routera. */
 function typeDonut(name, total, ipoe, cls){
   const R=42, C=2*Math.PI*R, pppoe=total-ipoe;
@@ -521,7 +468,7 @@ function chartIfaceGroups(rows, perPage){
   const groups={};
   (rows||[]).forEach(r=>{
     const rn=String(r[0]??'?');
-    (groups[rn]=groups[rn]||[]).push({iface:String(r[1]??'-'), n:Number(r[2])||0, rx:r[3], tx:r[4]});
+    (groups[rn]=groups[rn]||[]).push({iface:String(r[1]??'-'), n:Number(r[2])||0, rx:r[3], tx:r[4], descr:String(r[6]||'')});
   });
   const total=rn=>groups[rn].reduce((s,x)=>s+x.n,0);
   const names=Object.keys(groups).sort((a,b)=>total(b)-total(a));
@@ -541,7 +488,8 @@ function chartIfaceGroups(rows, perPage){
       `<th class="r opt" title="wysłane przez abonentów w bieżących sesjach">↑ wysłane</th></tr></thead><tbody data-iflist="${id}">`;
     list.forEach((x,i)=>{
       const w=Math.max(1,Math.round(x.n/max*100));
-      html+=`<tr class="${i>=perPage?'ifhidden':''}"><td title="${esc(x.iface)}">${esc(shortIface(x.iface))}</td>`+
+      html+=`<tr class="${i>=perPage?'ifhidden':''}"><td title="${esc([x.iface,x.descr].filter(Boolean).join(' · '))}">${esc(shortIface(x.iface))}`+
+        `${x.descr?`<div class="ifdescr">${esc(x.descr)}</div>`:''}</td>`+
         `<td class="barc"><span class="ibar"><i style="width:${w}%"></i></span></td>`+
         `<td class="r" title="${(100*x.n/sum).toFixed(1)}% sesji routera">${x.n}</td>`+
         `<td class="r opt down-c">${esc(x.rx??'-')}</td><td class="r opt up-c">${esc(x.tx??'-')}</td></tr>`;
@@ -681,9 +629,7 @@ function drawStats(el, stats){
   const rows=p=>table(p).rows||[];
   const x=stats.dashboard||{};
   el.innerHTML=statsSummary(stats)+
-    '<div class="grid2" style="margin-top:8px">'+
-      chartDonut('Sesje według routera', rows('routery').map(r=>[r[0], Number(r[3])||0]))+
-      chartTypes(x)+'</div>'+
+    '<div style="margin-top:8px">'+chartTypes(x)+'</div>'+
     '<div class="grid2" style="margin-top:12px">'+
       chartTop('Najwięcej pobranych danych (top 10)', rows('top 10 rx'), '', table('top 10 rx').marks)+
       chartTop('Najwięcej wysłanych danych (top 10)', rows('top 10 tx'), 'p', table('top 10 tx').marks)+'</div>'+
@@ -1557,7 +1503,8 @@ function clientCardHtml(c){
   const session=card('Sesja',fields([
     ['typ dostępu',type],
     ['połączony od',text(c.connected_at)],
-    ['interfejs',c.interface?`<span title="${esc(c.interface)}">${esc(shortIface(c.interface))}</span>`:text('')],
+    ['interfejs',c.interface?`<span title="${esc(c.interface)}">${esc(shortIface(c.interface))}</span>`+
+      (c.interface_descr?`<div class="ifdescr">${esc(c.interface_descr)}</div>`:''):text('')],
     ['User-Group',text(c.user_group)],
     ['stan',text(c.state)],
     c.started===null||c.started===undefined?null:['usługa w bazie',Number(c.started)?'aktywna':'<span class="err">wyłączona</span>'],
