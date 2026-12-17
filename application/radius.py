@@ -259,21 +259,21 @@ class RadiusControl:
             return str(value)
 
         descriptions = {
-            201: "Huawei: Residual Session Context Removed / brak kontekstu po CID",
-            202: "Invalid EAP Packet (Ignored)",
-            401: "Unsupported Attribute",
-            402: "Missing Attribute",
-            403: "NAS Identification Mismatch",
-            404: "Invalid Request",
-            405: "Unsupported Service",
-            406: "Unsupported Extension",
-            501: "Administratively Prohibited",
-            502: "Request Not Routable (Proxy)",
-            503: "Session Context Not Found",
-            504: "Session Context Not Removable",
-            505: "Other Proxy Processing Error",
-            506: "Resources Unavailable",
-            507: "Request Initiated",
+            201: "brak kontekstu sesji po CID (Huawei: Residual Session Context Removed)",
+            202: "błędny pakiet EAP (Invalid EAP Packet)",
+            401: "nieobsługiwany atrybut (Unsupported Attribute)",
+            402: "brak atrybutu (Missing Attribute)",
+            403: "niezgodny identyfikator NAS (NAS Identification Mismatch)",
+            404: "błędne żądanie (Invalid Request)",
+            405: "nieobsługiwana usługa (Unsupported Service)",
+            406: "nieobsługiwane rozszerzenie (Unsupported Extension)",
+            501: "zabronione przez administratora (Administratively Prohibited)",
+            502: "żądanie nie do przekazania (Request Not Routable)",
+            503: "nie znaleziono sesji (Session Context Not Found)",
+            504: "nie można usunąć sesji (Session Context Not Removable)",
+            505: "błąd przetwarzania proxy (Other Proxy Processing Error)",
+            506: "brak zasobów (Resources Unavailable)",
+            507: "żądanie przyjęte (Request Initiated)",
         }
         return "%s (%s)" % (descriptions.get(cause, "nieznany Error-Cause"), cause)
 

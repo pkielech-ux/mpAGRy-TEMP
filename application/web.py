@@ -477,7 +477,7 @@ async function loginEvents(st, quiet){
     out.innerHTML=d.rows.length?'<table class="lgtab"><thead><tr><th>czas logowania</th><th>login</th><th>wynik</th>'+
       '<th>powód rozłączenia</th><th>router</th><th>IP</th></tr></thead><tbody>'+
       d.rows.map((r,i)=>`<tr class="row lg-${r.state}" data-i="${i}"><td>${esc(r.time||'')}</td><td>${loginLink(r.login)}</td>`+
-        `<td>${label[r.state]}</td><td title="${esc(r.cause||'')}">${r.state==='ended'?esc(r.cause_text||'brak informacji'):''}</td>`+
+        `<td>${label[r.state]}</td><td>${r.state==='ended'?esc(r.cause||'brak informacji'):''}</td>`+
         `<td>${esc(r.router||'')}</td><td>${esc(r.ip||'')}</td></tr>`).join('')+'</tbody></table>'
       :'<p class="dim">brak pasujących logowań</p>';
     out.querySelectorAll('tr.row').forEach(tr=>tr.onclick=()=>{
@@ -487,9 +487,11 @@ async function loginEvents(st, quiet){
       const items=r.router===undefined
         ?[['sesja',r.state==='rejected'?'logowanie odrzucone, sesja nie powstała':'brak rekordu w radacct']]
         :[['router',r.router],['port',r.port],['IP',r.ip],['MAC',r.mac],['start sesji',r.start],
-          ['ostatnia aktualizacja',r.update],['koniec sesji',r.stop||'trwa'],
-          ['czas trwania',r.seconds===null||r.seconds===undefined?'':fmtSpan(r.seconds)],
-          ['powód rozłączenia',r.cause?`${r.cause_text} (${r.cause})`:'']];
+          /* trwająca sesja: czas z radacct jest nieaktualny, liczy się chwila aktualizacji */
+          ...(r.stop?[['ostatnia aktualizacja',r.update],['koniec sesji',r.stop],
+                      ['czas trwania',r.seconds===null||r.seconds===undefined?'':fmtSpan(r.seconds)]]
+                    :[['czas aktualizacji',r.update||'brak'],['koniec sesji','trwa']]),
+          ['powód rozłączenia',r.cause]];
       tr.insertAdjacentHTML('afterend','<tr class="det"><td colspan="6"><div class="lgdet">'+
         items.filter(x=>x[1]).map(x=>`<span><small>${x[0]}</small>${esc(x[1])}</span>`).join('')+'</div></td></tr>');
     });
@@ -1208,7 +1210,7 @@ const views={
   },
   
   client: async el=>{
-    el.innerHTML=`<form id="fcli"><input id="id" placeholder="IP lub login" size="34" required>
+    el.innerHTML=`<form id="fcli"><input id="id" placeholder="IP, login lub MAC" size="34" required>
       <label class="dim">dni <input id="d" type="number" value="7" min="1" max="120" style="width:74px"></label>
       <label class="dim"><input id="raw" type="checkbox"> surowe dane z routera</label>
       <button class="go">pokaż</button></form><div id="out"></div><div id="gr"></div>`;
@@ -1216,7 +1218,7 @@ const views={
   },
 
   timeline: async el=>{
-    el.innerHTML=`<form id="fz"><input id="id" placeholder="IP lub login" size="32" required>
+    el.innerHTML=`<form id="fz"><input id="id" placeholder="IP, login lub MAC" size="32" required>
       <span id="zoom"><button type="button" class="ghost" data-d="1">1d</button>
       <button type="button" class="ghost" data-d="3">3d</button>
       <button type="button" class="ghost" data-d="7">7d</button>
@@ -1277,7 +1279,7 @@ const views={
         <option value="find">kto miał publiczny IP i port o danej porze</option>
         <option value="lookup">wszystkie przypisania publicznego IP i portu</option>
       </select>
-      <input id="ip" placeholder="IP klienta albo login" size="28">
+      <input id="ip" placeholder="IP, login albo MAC" size="28">
       <input id="pip" placeholder="publiczny IP (NATPublicAddress)" size="20">
       <input id="port" placeholder="port" size="7">
       <input id="when" placeholder="2026-10-27 11:13:00 (puste = teraz)" size="28">

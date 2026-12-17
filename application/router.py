@@ -22,6 +22,7 @@ from .huawei_access import (normalize_interface, parse_brief_users,
                             parse_interface_brief_up,
                             parse_interface_descriptions)
 from .netnorm import AccessUsers
+from .formats import mac_text
 
 import paramiko
 
@@ -1023,7 +1024,7 @@ class Router:
                 params.get("Calling-station-id")
                 or params.get("User MAC", "")
             )
-            tmp.mac = str(mac or "").lower().replace("-", "")
+            tmp.mac = mac_text(mac) or ""
 
             down = _int(params.get("Outbound cir"))
             up = _int(params.get("Inbound cir"))

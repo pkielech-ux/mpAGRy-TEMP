@@ -20,6 +20,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from .client import ClientPPPoE
+from .formats import full_mac, ipoe_login, looks_like_mac, mac_hex
 
 
 
@@ -682,8 +683,14 @@ class Diagnostics:
                 )
 
         needle = str(match or "").strip().lower()
+        if attr in (None, "username"):
+            needle = ipoe_login(needle).lower()
+        # MAC szukany w dowolnym zapisie: polem "mac" albo wpisany w szukanie po loginie.
+        mac_needle = None
         if attr == "mac":
-            needle = _bare_mac(needle)
+            needle = mac_hex(needle) or _bare_mac(needle)
+        elif attr in (None, "username") and looks_like_mac(needle):
+            mac_needle = mac_hex(needle)
         router_resolved = self.router_name(router) or router
         router_needle = str(router_resolved or "").lower() or None
         found = []
@@ -727,7 +734,8 @@ class Diagnostics:
             elif attr == "access_type":
                 haystack = haystack or "pppoe"
 
-            if not needle or needle in haystack:
+            if not needle or needle in haystack or (
+                    mac_needle and mac_needle in _bare_mac(str(session.get("mac") or "").lower())):
                 found.append(session)
         return found
 
@@ -743,7 +751,7 @@ class Diagnostics:
 
     def _match_ident(self, ident):
         """Zwraca sesje o dokładnie podanym IP albo loginie."""
-        ident = str(ident or "").strip().lower()
+        ident = ipoe_login(ident).lower()
         if not ident:
             return []
         if _is_ip(ident):
@@ -760,6 +768,22 @@ class Diagnostics:
             session for session in self._match("login", ident)
             if str(session.get("username") or "").lower() == ident
         ]
+
+    def resolve_ident(self, ident):
+        """Zamienia MAC w dowolnym zapisie na login; login i IP zostają."""
+        text = ipoe_login(ident)
+        digits = full_mac(text)
+        if not digits:
+            return text
+        lowered = text.lower()
+        sessions = [s for s in self._sessions().values() if isinstance(s, dict)]
+        # Bywają loginy wyglądające jak MAC - wtedy login ma pierwszeństwo.
+        if any(str(s.get("username") or "").lower() == lowered for s in sessions):
+            return text
+        for session in sessions:
+            if _bare_mac(str(session.get("mac") or "").lower()) == digits and session.get("username"):
+                return session["username"]
+        return self._call("username_by_mac", digits) or text
 
     def _radacct(self, ident, days=None, limit=None, active_only=False, since=None):
         """Pobiera historię radacct; błąd zapisuje w last_radacct_error."""
@@ -1470,6 +1494,7 @@ class Diagnostics:
 
     def client(self, ident, days=None, include_raw=False, history=None):
         """Buduje pełną diagnostykę abonenta."""
+        ident = self.resolve_ident(ident)
         days = int(days or 60)
         limit = int(history or self.history_limit)
         result = {
@@ -1725,6 +1750,8 @@ class Diagnostics:
         days dniach.
         """
         query = str(ip or login or "").strip()
+        if not _is_ip(query):
+            query = self.resolve_ident(query)
         days = int(days or self.nat444_days)
         limit = int(limit or 200)
         notes = []
@@ -1847,6 +1874,7 @@ class Diagnostics:
 
     def history(self, ident, days=None, limit=None, active_only=False):
         """Zwraca historię radacct, w razie braku poszerzając okno."""
+        ident = self.resolve_ident(ident)
         days = int(days or 60)
         limit = int(limit or self.history_limit)
         rows = self._radacct(ident, days=days, limit=limit,
@@ -1902,6 +1930,7 @@ class Diagnostics:
 
     def timeline(self, ident, days=None):
         """Buduje oś czasu sesji, adresacji i NAT."""
+        ident = self.resolve_ident(ident)
         now = time.time()
         req_days = int(days or self.timeline_days)
         notes = []

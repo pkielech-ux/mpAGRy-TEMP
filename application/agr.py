@@ -6,6 +6,7 @@ import threading
 import time
 
 from .actions import ActionExecutor
+from .formats import full_mac, ipoe_login, mac_hex
 from .api import create_app
 from .client import ClientPPPoE
 from .compare import Action, Comparator
@@ -140,7 +141,14 @@ class MPAGR:
         if ip:
             return self.cache.get(ip)
         if login:
-            found = self.cache.by_login(login)
+            found = self.cache.by_login(ipoe_login(login))
+            digits = None if found else full_mac(login)
+            if digits:
+                # MAC zamiast loginu: tylko gdy wskazuje dokładnie jedną sesję.
+                found = [s for s in self.cache.snapshot().values()
+                         if mac_hex(s.get("mac")) == digits]
+                if len(found) > 1:
+                    raise ValueError("%d sesji z tym MAC, podaj login albo ip" % len(found))
             if len(found) > 1:
                 self.logger.display("e1", f"{login}: {len(found)} sesji, użyto pierwszej", "JOBS")
             return found[0] if found else None

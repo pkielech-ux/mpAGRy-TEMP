@@ -7,6 +7,8 @@ import time
 from uuid import uuid4
 from datetime import datetime
 
+from .formats import mac_text
+
 
 class _Base:
     """Wspólna baza klas przechowujących dane w Redisie pod wspólnym prefiksem."""
@@ -98,8 +100,16 @@ LIGHT_RAW_KEYS = (
 )
 
 
+def _with_mac(session):
+    """Ujednolica MAC także w sesjach zapisanych przez starszą wersję."""
+    if isinstance(session, dict) and session.get("mac"):
+        session["mac"] = mac_text(session["mac"])
+    return session
+
+
 def light_session(session):
     """Zwraca sesję bez RAW poza kluczami z LIGHT_RAW_KEYS."""
+    session = _with_mac(session)
     raw = session.get("raw")
     if not isinstance(raw, dict):
         return session
@@ -215,7 +225,7 @@ class SessionCache(_Base):
         result = {}
         for ip, value in raw.items():
             try:
-                result[ip] = json.loads(value)
+                result[ip] = _with_mac(json.loads(value))
             except (TypeError, json.JSONDecodeError):
                 continue
         return result
@@ -226,7 +236,7 @@ class SessionCache(_Base):
         if raw is None:
             return None
         try:
-            return json.loads(raw)
+            return _with_mac(json.loads(raw))
         except (TypeError, json.JSONDecodeError):
             return None
 

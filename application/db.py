@@ -11,6 +11,7 @@ from __future__ import annotations
 import threading
 
 from .client import ClientPPPoE, first_prefix
+from .formats import cause_text, mac_text, mac_variants
 
 # Formatowanie dla DB.pppoe_history, z zapasową implementacją.
 try:
@@ -342,6 +343,19 @@ class DB:
     IDENT_UNIQUE = re.compile(r"^[0-9a-fA-F]{16,32}$")
 
 
+    def username_by_mac(self, digits):
+        """Login z ostatniej sesji radacct podanego MAC (12 cyfr) albo None."""
+        variants = mac_variants(digits)
+        try:
+            rows = self.conn("radius").query_dict(
+                "SELECT username FROM radacct WHERE callingstationid IN (%s) "
+                "ORDER BY acctstarttime DESC LIMIT 1" % ",".join(["%s"] * len(variants)),
+                tuple(variants)) or []
+        except Exception as exc:
+            self.logger.display("err", "radacct mac: %s" % exc, "DB")
+            return None
+        return rows[0].get("username") if rows else None
+
     def radacct_session(self, session_id):
         """Zwraca dane sesji z radacct dla identyfikatora z nat444log albo None.
 
@@ -387,7 +401,7 @@ class DB:
             "username": row.get("username"),
             "nas": row.get("nasipaddress"),
             "ip": row.get("framedipaddress"),
-            "mac": row.get("callingstationid"),
+            "mac": mac_text(row.get("callingstationid")),
             "start": str(start) if start else None,
             "update": (
                 str(row.get("acctupdatetime"))
@@ -403,7 +417,8 @@ class DB:
             ),
             "rx": human_bytes(row.get("acctoutputoctets")),
             "tx": human_bytes(row.get("acctinputoctets")),
-            "cause": row.get("acctterminatecause"),
+            "cause": cause_text(row.get("acctterminatecause")),
+            "cause_code": row.get("acctterminatecause"),
             "port": row.get("nasportid"),
             "active": stop is None,
         }
@@ -468,7 +483,7 @@ class DB:
                 "username": row.get("username"),
                 "nas": row.get("nasipaddress"),
                 "ip": row.get("framedipaddress"),
-                "mac": row.get("callingstationid"),
+                "mac": mac_text(row.get("callingstationid")),
                 "start": str(start) if start else None,
                 "update": str(row.get("acctupdatetime")) if row.get("acctupdatetime") else None,
                 "stop": str(stop) if stop else None,
@@ -481,7 +496,8 @@ class DB:
                 "active": is_active,
                 "rx": human_bytes(row.get("acctoutputoctets")),
                 "tx": human_bytes(row.get("acctinputoctets")),
-                "cause": row.get("acctterminatecause"),
+                "cause": cause_text(row.get("acctterminatecause")),
+            "cause_code": row.get("acctterminatecause"),
                 "port": row.get("nasportid"),
             })
         return out
@@ -652,7 +668,7 @@ class DB:
                 tmp.id = row[0]
                 tmp.client_id = row[1]
                 tmp.username = (row[2] or "").lower()
-                tmp.mac = (row[3] or "").lower()
+                tmp.mac = mac_text(row[3]) or ""
                 tmp.pppoe_ip = row[4]
                 tmp.description = row[7]
                 # isas może oddawać listę JSON; porównywany jest pierwszy prefiks.

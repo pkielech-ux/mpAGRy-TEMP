@@ -20,6 +20,7 @@ import sys
 import time
 
 from .client import ClientPPPoE
+from .formats import mac_text
 from .netnorm import *
 from .logger import Logger
 
@@ -540,7 +541,7 @@ class AccelRouter:
             tmp.inbound_if = str(row.get("inbound_if") or row.get("inbound-if") or "").lower()
             tmp.username = str(row.get("username") or "").lower()
             tmp.pppoe_ip = ip
-            tmp.mac = norm_mac(row.get("mac") or row.get("calling-sid"))
+            tmp.mac = mac_text(row.get("mac") or row.get("calling-sid")) or ""
 
             # Puste ip6 i ip6-dp są poprawne; takich klientów nie rozłączamy.
             tmp.pppoe_ip6 = ip6_network(row.get("ip6"))

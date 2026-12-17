@@ -16,6 +16,7 @@ import sys
 import time
 
 from .client import ClientPPPoE, normalize_access_type
+from .formats import mac_text
 
 
 def _as_float(value, default=0.0):
@@ -201,12 +202,8 @@ def _default_ip6_network(value):
 
 
 def normalize_mac(value):
-    """Zwraca MAC jako 12 cyfr szesnastkowych lub oryginalny tekst, gdy to nie MAC."""
-    text = str(value or "").strip().lower()
-    if not text or text in ("-", "0"):
-        return ""
-    digits = re.sub(r"[^0-9a-f]", "", text)
-    return digits if len(digits) == 12 else text
+    """Zwraca MAC jako aa:bb:cc:dd:ee:ff lub oryginalny tekst, gdy to nie MAC."""
+    return mac_text(value) or ""
 
 
 def normalize_interface(name):
@@ -990,7 +987,7 @@ def selftest():
               "AGR34-H0040229250086363979bAAAABO")
         check("rx=down", client.rx_bytes == 2569344 + 236, str(client.rx_bytes))
         check("tx=up", client.tx_bytes == 5414604 + 130, str(client.tx_bytes))
-        check("mac", client.mac == "020000000001", client.mac)
+        check("mac", client.mac == "02:00:00:00:00:01", client.mac)
 
     records = parse_brief_users(SELFTEST_BRIEF)
     check("brief records", len(records) == 2, str(len(records)))

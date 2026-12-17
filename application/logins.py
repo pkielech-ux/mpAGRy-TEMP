@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timedelta
 
 from .db import DBConn
+from .formats import cause_text, looks_like_mac, mac_hex, mac_text, mac_variants
 
 ACCEPT, REJECT = "Access-Accept", "Access-Reject"
 ACCT_WINDOW = 45          # sekundy od logowania do startu sesji w radacct
@@ -17,22 +18,6 @@ SCAN_BATCH = 2000
 SCAN_BATCHES = 5
 TOP_TTL = 60
 
-CAUSES = {
-    "user-request": "rozłączył się klient",
-    "lost-carrier": "utrata łącza",
-    "lost-service": "utrata usługi",
-    "admin-reset": "rozłączenie przez system",
-    "admin-reboot": "restart przez administratora",
-    "session-timeout": "limit czasu sesji",
-    "idle-timeout": "bezczynność",
-    "nas-reboot": "restart routera",
-    "nas-request": "rozłączył router",
-    "nas-error": "błąd routera",
-    "port-error": "błąd portu",
-    "user-error": "błąd po stronie klienta",
-}
-
-_MAC_RE = re.compile(r"^[0-9a-f]{2}([:-][0-9a-f]{2}){1,5}[:-]?$", re.I)
 _IP_RE = re.compile(r"^\d{1,3}(\.\d{0,3}){1,3}$")
 
 
@@ -117,22 +102,44 @@ class LoginReports:
             self._memo[key] = (time.monotonic(), result)
         return result
 
+    def _usernames(self, clause, params, since):
+        """Loginy z radacct spełniające warunek w oknie wyszukiwania."""
+        rows = self.conn.query_dict(
+            "SELECT DISTINCT username FROM radacct WHERE " + clause +
+            " AND acctstarttime >= %s LIMIT 200", tuple(params) + (since,))
+        return [row["username"] for row in rows]
+
     def _search(self, text):
-        """Warunek na radpostauth dla frazy: login, adres IP albo MAC."""
+        """Warunek na radpostauth dla frazy: login, adres IP albo MAC w dowolnym zapisie."""
         since = datetime.now() - timedelta(days=self.search_days)
-        if _IP_RE.match(text) or _MAC_RE.match(text):
-            column = "framedipaddress" if _IP_RE.match(text) else "callingstationid"
-            exact = column == "framedipaddress" and len(text.split(".")) == 4 and not text.endswith(".")
-            rows = self.conn.query_dict(
-                "SELECT DISTINCT username FROM radacct WHERE " + column +
-                (" = %s" if exact else " LIKE %s") + " AND acctstarttime >= %s LIMIT 200",
-                (text if exact else _like(text) + "%", since))
-            names = [row["username"] for row in rows]
-            if not names:
-                return None
-            return ("username IN (%s) AND authdate >= %%s" % ",".join(["%s"] * len(names)),
-                    names + [since])
-        return "username LIKE %s AND authdate >= %s", ["%" + _like(text) + "%", since]
+        login = ["username LIKE %s"], ["%" + _like(text) + "%"]
+        names = None
+        if _IP_RE.match(text):
+            exact = len(text.split(".")) == 4 and not text.endswith(".")
+            names = self._usernames(
+                "framedipaddress " + ("= %s" if exact else "LIKE %s"),
+                [text if exact else _like(text) + "%"], since)
+            login = [], []
+        elif looks_like_mac(text):
+            digits = mac_hex(text)
+            if len(digits) == 12:
+                variants = mac_variants(digits)
+                names = self._usernames(
+                    "callingstationid IN (%s)" % ",".join(["%s"] * len(variants)), variants, since)
+                # Login IPoE to ten sam MAC w zapisie xxxx:xxxx:xxxx.
+                login[0].append("username LIKE %s")
+                login[1].append(variants[4] + "%")
+            else:
+                names = self._usernames(
+                    "REPLACE(REPLACE(REPLACE(callingstationid, ':', ''), '-', ''), '.', '') LIKE %s",
+                    [digits + "%"], since)
+        clauses, params = login
+        if names:
+            clauses.append("username IN (%s)" % ",".join(["%s"] * len(names)))
+            params += names
+        if not clauses:
+            return None
+        return "(%s) AND authdate >= %%s" % " OR ".join(clauses), params + [since]
 
     def _attempts(self, where, params, limit, every):
         """Najnowsze próby; bez 'every' po jednej, ostatniej, na login."""
@@ -218,13 +225,13 @@ class LoginReports:
                     "router": names.get(nas) or ("agr" + nas.rsplit(".", 1)[-1] if nas else ""),
                     "port": decode_port(session.get("nasportid")),
                     "ip": session.get("framedipaddress") or "",
-                    "mac": session.get("callingstationid") or "",
+                    "mac": mac_text(session.get("callingstationid")) or "",
                     "start": _stamp(session.get("acctstarttime")),
                     "update": _stamp(session.get("acctupdatetime")),
                     "stop": _stamp(session.get("acctstoptime")),
                     "seconds": session.get("acctsessiontime"),
-                    "cause": cause,
-                    "cause_text": CAUSES.get(cause.lower(), cause),
+                    "cause": cause_text(cause),
+                    "cause_code": cause,
                 })
             rows.append(item)
             if len(rows) >= limit:

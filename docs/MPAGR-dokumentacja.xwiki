@@ -1,6 +1,6 @@
 = MPAGR - dokumentacja operacyjna =
 
-**Wersja dokumentu:** 1.8 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
+**Wersja dokumentu:** 1.9 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
 
 ----
 
@@ -1072,7 +1072,26 @@ Dane pochodzą z bazy RADIUS (##mysql.radius##). Haseł konsola nie odczytuje.
 * „Próby logowania”: najnowsze logowania, domyślnie jedno (ostatnie) na login; „każda próba osobno” pokazuje wszystkie. Zielony wiersz to udane logowanie, czerwony - odrzucone, żółty - udane, po którym sesja już się zakończyła (z powodem rozłączenia). Kliknięcie wiersza pokazuje router, port, IP, MAC i czasy sesji, a kliknięcie loginu otwiera kartę klienta. Szukać można po loginie, adresie IP lub MAC, w okresie ##radius.login_search_days## (domyślnie 30 dni).
 * „Błędne logowania” i „Najczęściej łączący się”: top 10 lub 100 loginów za dziś, 7 albo 30 dni, z widoku ##pppoe_login_counters##. Znacznik „online” oznacza, że klient ma teraz sesję. Oba zestawienia dla bieżącego dnia są też w statystykach.
 
-Sesję przypisuje się do próby logowania, gdy zaczęła się do 45 sekund po niej. Konto bazy potrzebuje ##SELECT## na ##radpostauth##, ##radacct## i ##pppoe_login_counters## (inną nazwę widoku ustawia ##radius.login_counters##). Widok ##pppoe## nie jest potrzebny.
+Sesję przypisuje się do próby logowania, gdy zaczęła się do 45 sekund po niej. Konto bazy potrzebuje ##SELECT## na ##radpostauth##, ##radacct## i ##pppoe_login_counters## (inną nazwę widoku ustawia ##radius.login_counters##). Widok ##pppoe## nie jest potrzebny. Dla sesji trwającej zamiast czasu trwania pokazywany jest czas ostatniej aktualizacji.
+
+Te same dane są w API (wystarczy klucz z prawem ##read##):
+
+{{code language="bash"}}
+# ostatnie logowania; status: all, ok, rejected, ended; q: login, IP lub MAC
+curl -s -H "X-API-Key: $KEY" "$URL/radius/events?limit=100&status=ended"
+curl -s -H "X-API-Key: $KEY" "$URL/radius/events?q=6c11-baac-1e7d&every=true"
+# top błędnych i udanych logowań; days: 1-90, limit: 1-500
+curl -s -H "X-API-Key: $KEY" "$URL/radius/top?reply=rejected&days=1&limit=10"
+curl -s -H "X-API-Key: $KEY" "$URL/radius/top?reply=accepted&days=7&limit=100"
+{{/code}}
+
+##/radius/events## zwraca ##rows##: ##login##, ##time##, ##state## (##ok##, ##rejected##, ##ended##), a dla znalezionej sesji też ##router##, ##port##, ##ip##, ##mac##, ##start##, ##update##, ##stop##, ##seconds##, ##cause##, ##cause_code##. ##/radius/top## zwraca ##rows##: ##login##, ##attempts##, ##last_day##, ##online##.
+
+=== Adresy MAC i powody rozłączenia ===
+
+MAC jest zawsze pokazywany jako ##6c:11:ba:ac:1e:7d## (małe litery, dwukropki). Wyjątkiem są loginy IPoE (##6c11:baac:1e7d@domena##) i surowe zrzuty z routera. Szukać można w dowolnym zapisie: ##6C-11-BA-AC-1E-7D##, ##6c11-baac-1e7d##, ##6c11.baac.1e7d##, ##6c11baac1e7d##, także po początku adresu w listach. Pełny MAC można podać zamiast loginu w karcie klienta, osi czasu, historii, NAT444, ##/coa## i ##/disconnect## (CoA i Disconnect tylko gdy wskazuje jedną sesję).
+
+Powód rozłączenia ma postać polsko-angielską, np. ##utrata połączenia (Lost-Carrier)##. W API pole ##cause## zawiera ten opis, a ##cause_code## sam kod z RADIUS.
 
 === Widok Oś czasu ===
 

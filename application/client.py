@@ -17,6 +17,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
+from .formats import mac_text
+
 KILOBYTE_BYTES = int(os.environ.get("MPAGR_KILOBYTE_BYTES", "1024") or 1024)
 REALTIME_RE = re.compile(
     r"^(ipv4|ipv6)\s+realtime\s+speed\s+(inbound|outbound)$", re.I
@@ -837,7 +839,7 @@ class ClientPPPoE:
         if not self.mac:
             mac = values.get("Calling-station-id") or values.get("User MAC")
             if mac:
-                self.mac = re.sub(r"[^0-9a-f]", "", str(mac).lower())
+                self.mac = mac_text(mac)
 
         for key, attr, param, flag in IPV6_FIELDS:
             if getattr(self, attr) or key in self.ipv6_released:
