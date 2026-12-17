@@ -1,6 +1,6 @@
 = MPAGR - dokumentacja operacyjna =
 
-**Wersja dokumentu:** 1.7 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
+**Wersja dokumentu:** 1.8 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
 
 ----
 
@@ -896,6 +896,8 @@ Auth: ##X-API-Key## albo ##Authorization: Bearer##, albo ciasteczko sesji (web).
 |GET|##/diag/history/~{ident~}##|read|radacct
 |GET|##/diag/timeline/~{ident~}##|read|oś czasu
 |GET|##/diff##|read|ostatnie porównanie
+|GET|##/radius/events##|read|limit, status (all, ok, rejected, ended), q, every
+|GET|##/radius/top##|read|reply (rejected, accepted), days, limit
 |GET|##/nat444##|read|ip albo login, days, limit, active_only
 |GET|##/nat444/find##, ##/nat444/lookup##, ##/nat444/session/~{id~}##|read|wyszukiwanie po adresie, porcie, sesji
 |GET|##/diag/history_mysql/~{ident~}##|read|próbki z ##session_history##
@@ -1062,6 +1064,15 @@ Górny pasek pokazuje liczbę sesji, wiek ostatniego odczytu, liczbę zadań w k
 === Widok Klient ===
 
 Podaj login lub IP. Karta pokazuje prędkość (router i baza), bieżące obciążenie, transfer w sesji, dane sesji (z opisem interfejsu z routera), adresy i abonenta, a pod nią historię sesji, NAT444 i reguły firewalla. Pole „dni” ogranicza historię; dla dłuższej sesji jest ona liczona od zalogowania. Dla klienta offline widać ostatnią sesję.
+
+=== Widok Logowania ===
+
+Dane pochodzą z bazy RADIUS (##mysql.radius##). Haseł konsola nie odczytuje.
+
+* „Próby logowania”: najnowsze logowania, domyślnie jedno (ostatnie) na login; „każda próba osobno” pokazuje wszystkie. Zielony wiersz to udane logowanie, czerwony - odrzucone, żółty - udane, po którym sesja już się zakończyła (z powodem rozłączenia). Kliknięcie wiersza pokazuje router, port, IP, MAC i czasy sesji, a kliknięcie loginu otwiera kartę klienta. Szukać można po loginie, adresie IP lub MAC, w okresie ##radius.login_search_days## (domyślnie 30 dni).
+* „Błędne logowania” i „Najczęściej łączący się”: top 10 lub 100 loginów za dziś, 7 albo 30 dni, z widoku ##pppoe_login_counters##. Znacznik „online” oznacza, że klient ma teraz sesję. Oba zestawienia dla bieżącego dnia są też w statystykach.
+
+Sesję przypisuje się do próby logowania, gdy zaczęła się do 45 sekund po niej. Konto bazy potrzebuje ##SELECT## na ##radpostauth##, ##radacct## i ##pppoe_login_counters## (inną nazwę widoku ustawia ##radius.login_counters##). Widok ##pppoe## nie jest potrzebny.
 
 === Widok Oś czasu ===
 

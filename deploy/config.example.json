@@ -257,6 +257,8 @@
     "retries": 1,
     "active_session_days": 30,
     "radacct_days": 60,
+    "login_search_days": 30,
+    "login_counters": "pppoe_login_counters",
     "session_cache_ttl": 120,
     "nas_fallback": true,
     "coa_attributes": {

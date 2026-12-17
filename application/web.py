@@ -26,6 +26,20 @@ tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
 .aclist small{color:var(--dim)}
 .aclist p{margin:0;padding:8px 10px;color:var(--dim)}
 .ifdescr{font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#out a[data-lgc],#stlogins a[data-lgc]{color:var(--acc);text-decoration:none}
+#out a[data-lgc]:hover,#stlogins a[data-lgc]:hover{text-decoration:underline}
+#lgtab{margin-bottom:8px}
+.lg-ok td{background:#2ea04326}
+.lg-rejected td{background:#f8514933}
+.lg-ended td{background:#d2992233}
+.lgtab tbody tr.row{cursor:pointer}
+.lgtab tr.det td{background:var(--panel);white-space:normal}
+.lgdet{display:flex;flex-wrap:wrap;gap:6px 24px}
+.lgdet span small{color:var(--dim);margin-right:6px}
+.lgkey i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px}
+.toplist{width:100%}
+.toplist td.barc{width:45%}
+.toplist .ibar i.bad{background:#f85149}
 .typegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .typecard{text-align:center;border:1px solid var(--bd);border-radius:8px;padding:10px 6px;background:var(--panel)}
 .typecard.sum{border-color:#58a6ff66}
@@ -265,7 +279,7 @@ th.sort.on{color:var(--acc)}th.sort.on i{opacity:1}
   <b>MPAGR</b>
   <nav id="nav">
     <button data-t="stats" class="on">Statystyki</button><button data-t="sessions">Sesje</button>
-    <button data-t="client">Klient</button><button data-t="timeline">Oś czasu</button>
+    <button data-t="client">Klient</button><button data-t="logins">Logowania</button><button data-t="timeline">Oś czasu</button>
     <button data-t="nat444">NAT444</button><button data-t="actions">Akcje</button>
     <button data-t="terminate">Rozłączanie</button><button data-t="logs">Logi</button>
     
@@ -415,6 +429,95 @@ function chartTypes(x){
   return '<div class="card"><h3 style="margin-top:0">Sesje PPPoE i IPoE</h3><div class="typegrid">'+
     typeDonut('Wszystkie routery', x.sessions||0, x.ipoe||0, ' sum')+
     (x.routers||[]).map(r=>typeDonut(r.name, r.sessions||0, r.ipoe||0)).join('')+'</div></div>';
+}
+
+/* Logowania z bazy RADIUS */
+function fmtSpan(seconds){
+  const s=Math.round(seconds), d=Math.floor(s/86400), p=n=>String(n).padStart(2,'0');
+  return (d?d+'d ':'')+p(Math.floor(s%86400/3600))+':'+p(Math.floor(s%3600/60))+':'+p(s%60);
+}
+const loginLink=l=>l?`<a href="#" data-lgc="${esc(l)}">${esc(l)}</a>`:'<span class="dim">(pusty login)</span>';
+function bindLogins(box){
+  box.querySelectorAll('[data-lgc]').forEach(a=>a.onclick=ev=>{
+    ev.preventDefault(); ev.stopPropagation();
+    switchView('client');
+    setTimeout(()=>{ const i=$('#id'); if(i){ i.value=a.dataset.lgc; $('#fcli').requestSubmit(); } },0);
+  });
+}
+
+function topTable(rows, bad){
+  if(!rows.length) return '<p class="dim">brak danych</p>';
+  const max=Math.max(1,...rows.map(r=>r.attempts));
+  return '<table class="toplist"><thead><tr><th>login</th><th></th><th class="r">'+
+    (bad?'błędne próby':'połączenia')+'</th><th></th></tr></thead><tbody>'+
+    rows.map(r=>`<tr><td>${loginLink(r.login)}</td><td class="barc"><span class="ibar">`+
+      `<i class="${bad?'bad':''}" style="width:${Math.max(1,Math.round(r.attempts/max*100))}%"></i></span></td>`+
+      `<td class="r">${r.attempts}</td><td>${r.online?'<span class="mark ipoe">online</span>':''}</td></tr>`).join('')+
+    '</tbody></table>';
+}
+
+async function loginTop(st){
+  const out=$('#out'), tab=st.tab;
+  out.innerHTML=loader('ładowanie zestawienia…');
+  try{
+    const d=await api(`/radius/top?reply=${tab}&days=${st.days}&limit=${st.limit.top}`);
+    if(CURRENT_VIEW!=='logins'||st.tab!==tab) return;
+    out.innerHTML='<div class="card">'+topTable(d.rows, tab==='rejected')+'</div>';
+    bindLogins(out);
+  }catch(e){ out.innerHTML=`<pre class="err">${esc(e.message)}</pre>`; }
+}
+
+async function loginEvents(st, quiet){
+  const out=$('#out'), seq=window._lgSeq=(window._lgSeq||0)+1;
+  if(!quiet) out.innerHTML=loader('ładowanie logowań…');
+  try{
+    const d=await api(`/radius/events?limit=${st.limit.events}&status=${st.status}&every=${st.every}&q=${encodeURIComponent(st.q)}`);
+    if(seq!==window._lgSeq||CURRENT_VIEW!=='logins'||st.tab!=='events') return;
+    const label={ok:'udane',rejected:'błędne',ended:'rozłączone'};
+    out.innerHTML=d.rows.length?'<table class="lgtab"><thead><tr><th>czas logowania</th><th>login</th><th>wynik</th>'+
+      '<th>powód rozłączenia</th><th>router</th><th>IP</th></tr></thead><tbody>'+
+      d.rows.map((r,i)=>`<tr class="row lg-${r.state}" data-i="${i}"><td>${esc(r.time||'')}</td><td>${loginLink(r.login)}</td>`+
+        `<td>${label[r.state]}</td><td title="${esc(r.cause||'')}">${r.state==='ended'?esc(r.cause_text||'brak informacji'):''}</td>`+
+        `<td>${esc(r.router||'')}</td><td>${esc(r.ip||'')}</td></tr>`).join('')+'</tbody></table>'
+      :'<p class="dim">brak pasujących logowań</p>';
+    out.querySelectorAll('tr.row').forEach(tr=>tr.onclick=()=>{
+      const next=tr.nextElementSibling;
+      if(next&&next.classList.contains('det')) return next.remove();
+      const r=d.rows[+tr.dataset.i];
+      const items=r.router===undefined
+        ?[['sesja',r.state==='rejected'?'logowanie odrzucone, sesja nie powstała':'brak rekordu w radacct']]
+        :[['router',r.router],['port',r.port],['IP',r.ip],['MAC',r.mac],['start sesji',r.start],
+          ['ostatnia aktualizacja',r.update],['koniec sesji',r.stop||'trwa'],
+          ['czas trwania',r.seconds===null||r.seconds===undefined?'':fmtSpan(r.seconds)],
+          ['powód rozłączenia',r.cause?`${r.cause_text} (${r.cause})`:'']];
+      tr.insertAdjacentHTML('afterend','<tr class="det"><td colspan="6"><div class="lgdet">'+
+        items.filter(x=>x[1]).map(x=>`<span><small>${x[0]}</small>${esc(x[1])}</span>`).join('')+'</div></td></tr>');
+    });
+    bindLogins(out);
+  }catch(e){ out.innerHTML=`<pre class="err">${esc(e.message)}</pre>`; }
+}
+
+/* Zestawienia w statystykach ładują się osobno, żeby nie opóźniać reszty. */
+async function statsLogins(){
+  const box=$('#stlogins');
+  if(!box) return;
+  const card=(title,tab,body)=>`<div class="card"><h3 style="margin-top:0">${title}</h3>${body}`+
+    `<button type="button" class="ghost tiny" data-lgtab="${tab}">Cała lista</button></div>`;
+  const bind=()=>{
+    bindLogins(box);
+    box.querySelectorAll('[data-lgtab]').forEach(b=>b.onclick=()=>{
+      window._lg=window._lg||{status:'all',days:1,limit:{events:100,top:10},q:'',every:false,auto:false};
+      window._lg.tab=b.dataset.lgtab; switchView('logins');
+    });
+  };
+  bind();   /* poprzedni wynik widać do czasu odświeżenia */
+  try{
+    const [bad,good]=await Promise.all(['rejected','accepted'].map(k=>api(`/radius/top?reply=${k}&days=1&limit=10`)));
+    if(!box.isConnected) return;
+    box.innerHTML=window._stLogins=card('Błędne logowania dziś (top 10)','rejected',topTable(bad.rows,true))+
+      card('Najczęściej łączący się dziś (top 10)','accepted',topTable(good.rows,false));
+    bind();
+  }catch(e){ box.innerHTML=`<p class="dim">Logowania: ${esc(e.message)}</p>`; }
 }
 
 function parseBytes(txt){
@@ -633,6 +736,7 @@ function drawStats(el, stats){
     '<div class="grid2" style="margin-top:12px">'+
       chartTop('Najwięcej pobranych danych (top 10)', rows('top 10 rx'), '', table('top 10 rx').marks)+
       chartTop('Najwięcej wysłanych danych (top 10)', rows('top 10 tx'), 'p', table('top 10 tx').marks)+'</div>'+
+    '<div class="grid2" style="margin-top:12px" id="stlogins">'+(window._stLogins||'')+'</div>'+
     '<div class="grid2" style="margin-top:12px">'+
       chartBuckets('Czas trwania sesji', rows('uptime'), 0, 1, 'y')+
       chartActions(x.actions_24h)+'</div>'+
@@ -641,6 +745,7 @@ function drawStats(el, stats){
       chartBands(x.bands)+'</div>'+
     chartIfaceGroups(rows('interfejsy'), 10);
   render({notes:stats.notes, error:stats.error}, el);
+  statsLogins();
 }
 
 function methodButtons(r){
@@ -1127,6 +1232,42 @@ const views={
     });
     $('#d').oninput=mark;
     mark();
+  },
+
+  logins: async el=>{
+    const st=window._lg=window._lg||{tab:'events',status:'all',days:1,limit:{events:100,top:10},q:'',every:false,auto:false};
+    const tabs=[['events','Próby logowania'],['rejected','Błędne logowania'],['accepted','Najczęściej łączący się']];
+    const top=st.tab!=='events';
+    el.innerHTML='<div class="seg" id="lgtab">'+
+      tabs.map(t=>`<button type="button" data-v="${t[0]}" class="${st.tab===t[0]?'sel':''}">${t[1]}</button>`).join('')+'</div>'+
+      '<form id="flg">'+(top
+        ?`<select id="lgd">${options([['1','dziś'],['7','ostatnie 7 dni'],['30','ostatnie 30 dni']],String(st.days))}</select>`+
+         `<select id="lgn">${options([['10','top 10'],['100','top 100']],String(st.limit.top))}</select>`
+        :`<input id="lgq" placeholder="login, adres IP lub MAC" size="30" value="${esc(st.q)}">`+
+         `<select id="lgs">${options([['all','wszystkie'],['ok','udane'],['rejected','błędne'],['ended','rozłączone']],st.status)}</select>`+
+         `<select id="lgn">${options([['100','100 wpisów'],['300','300 wpisów'],['500','500 wpisów']],String(st.limit.events))}</select>`+
+         `<label class="dim"><input type="checkbox" id="lge" ${st.every?'checked':''}> każda próba osobno</label>`+
+         `<label class="dim"><input type="checkbox" id="lga" ${st.auto?'checked':''}> odświeżaj co 30 s</label>`)+
+      '<button class="go">pokaż</button></form>'+
+      (top?'':'<div class="dim lgkey"><i style="background:#2ea043"></i>udane<i style="background:#f85149"></i>błędne<i style="background:#d29922"></i>sesja zakończona</div>')+
+      '<div id="out"></div>';
+    el.querySelectorAll('#lgtab button').forEach(b=>b.onclick=()=>{st.tab=b.dataset.v;switchView('logins');});
+    const read=()=>{
+      if(top){ st.days=+$('#lgd').value; st.limit.top=+$('#lgn').value; }
+      else{ st.q=$('#lgq').value.trim(); st.status=$('#lgs').value; st.limit.events=+$('#lgn').value;
+            st.every=$('#lge').checked; st.auto=$('#lga').checked; }
+    };
+    const run=()=>top?loginTop(st):loginEvents(st);
+    $('#flg').onsubmit=ev=>{ev.preventDefault();read();run();};
+    el.querySelectorAll('#flg select,#flg input[type=checkbox]').forEach(n=>n.onchange=()=>{read();run();});
+    if(!top){
+      const timer=setInterval(()=>{
+        if(CURRENT_VIEW!=='logins'||window._lgTimer!==timer) return clearInterval(timer);
+        if(st.auto&&st.tab==='events'&&!document.querySelector('.lgtab tr.det')) loginEvents(st,true);
+      },30000);
+      window._lgTimer=timer;
+    }
+    return run();
   },
 
   nat444: async el=>{
@@ -1820,7 +1961,7 @@ function bindNav(){
 /* Rozdziały instrukcji w dokumentacji, otwierane przyciskiem "?". */
 const HELP={stats:'widok-statystyki',sessions:'widok-sesje',client:'widok-klient',
   timeline:'widok-os-czasu',nat444:'widok-nat444',actions:'widok-akcje',
-  terminate:'widok-rozlaczanie',logs:'widok-logi'};
+  terminate:'widok-rozlaczanie',logs:'widok-logi',logins:'widok-logowania'};
 let CURRENT_VIEW='stats';
 function switchView(name){
   CURRENT_VIEW=name||'stats';

@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .logins import LoginReports
 from .auth import AuthManager
 from .mem import Mem
 from .paths import resolve
@@ -141,6 +142,8 @@ def create_app(app_ctx) -> FastAPI:
     logger = app_ctx.logger
     cache = app_ctx.cache
     diag = app_ctx.diag
+    logins = LoginReports(app_ctx.cfg, logger, routers=getattr(app_ctx, "routers", None),
+                          cache=getattr(app_ctx, "cache", None))
     auth = getattr(app_ctx, "auth", None) or AuthManager(app_ctx.cfg, logger)
     app_ctx.auth = auth
     cfg = app_ctx.cfg or {}
@@ -547,6 +550,29 @@ def create_app(app_ctx) -> FastAPI:
     def nat444_session_api(session_id: str, limit: int = Query(500, ge=1, le=2000)):
         """Zwraca przypisania portów dla sesji."""
         return app_ctx.db.nat444_session(session_id, limit=limit)
+
+
+    # Logowania z bazy RADIUS
+    def login_report(method, **kwargs):
+        """Wywołuje odczyt logowań; błąd bazy zwraca jako 503."""
+        try:
+            return getattr(logins, method)(**kwargs)
+        except Exception as exc:
+            logger.display("err", "logowania: %s" % exc, "DB")
+            raise HTTPException(status_code=503, detail="baza RADIUS: %s" % exc)
+
+    @api.get("/radius/events", dependencies=[read])
+    def radius_events(limit: int = Query(100, ge=1, le=500),
+                      status: str = Query("all", pattern="^(all|ok|rejected|ended)$"),
+                      q: str = Query("", max_length=100), every: bool = False):
+        """Zwraca najnowsze logowania ze stanem i danymi sesji."""
+        return login_report("events", limit=limit, status=status, q=q, every=every)
+
+    @api.get("/radius/top", dependencies=[read])
+    def radius_top(reply: str = Query("rejected", pattern="^(rejected|accepted)$"),
+                   days: int = Query(1, ge=1, le=90), limit: int = Query(10, ge=1, le=500)):
+        """Zwraca loginy z największą liczbą błędnych albo udanych logowań."""
+        return login_report("top", reply=reply, days=days, limit=limit)
 
 
     # Logi
