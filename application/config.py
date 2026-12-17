@@ -55,6 +55,18 @@ DEFAULTS = {
         },
     },
     "deny": {"network": "192.168.120.0/23", "speed": "64/64"},
+    "viewer": {
+        "enabled": False,
+        "session_minutes": 480,
+        "access_log": "dostepy-logowania.log",
+        "ldap": {
+            "url": "", "base_dn": "", "bind_dn": "", "bind_password": "",
+            "user_attribute": "sAMAccountName",
+            "user_filter": "(&(objectCategory=person)(objectClass=user))",
+            "require_groups": [], "nested_groups": True,
+            "start_tls": False, "ca_file": "", "timeout": 5,
+        },
+    },
     "mysql": {},
     "pgsql": {},
 }

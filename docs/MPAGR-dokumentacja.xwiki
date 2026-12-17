@@ -1,6 +1,6 @@
 = MPAGR - dokumentacja operacyjna =
 
-**Wersja dokumentu:** 1.10 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
+**Wersja dokumentu:** 1.11 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
 
 ----
 
@@ -731,6 +731,24 @@ Lista sesji w konsoli web jest dzielona na strony po ##sessions_limit## (lub war
 |##network##|192.168.120.0/23|pula adresów dla ręcznych blokad
 |##speed##|64/64|prędkość wpisywana do ##deny_pppoe##
 
+=== ##viewer## (podstrona /logowania) ===
+
+|=Parametr|=Domyslnie|=Opis
+|##enabled##|false|włącza podstronę ##/logowania##
+|##session_minutes##|480|czas ważności sesji
+|##access_log##|dostepy-logowania.log|dziennik dostępów w katalogu ##log.dir##
+|##ldap.url##|-|##ldap://## albo ##ldaps://## z portem
+|##ldap.base_dn##|-|gałąź z kontami
+|##ldap.bind_dn##, ##ldap.bind_password##|-|konto do przeszukiwania katalogu; podawaj przez ##MPAGR_LDAP_BIND_DN## i ##MPAGR_LDAP_BIND_PASSWORD##
+|##ldap.user_attribute##|sAMAccountName|atrybut z loginem
+|##ldap.user_filter##|osoby i użytkownicy AD|dodatkowy filtr kont
+|##ldap.require_groups##|[]|pełne DN grup; wystarczy jedna; pusta lista wpuszcza każde konto spełniające filtr
+|##ldap.nested_groups##|true|uwzględnia członkostwo przez grupy zagnieżdżone (Active Directory)
+|##ldap.start_tls##, ##ldap.ca_file##|false, -|szyfrowanie połączenia ##ldap://## i certyfikat CA
+|##ldap.timeout##|5|limit czasu w sekundach
+
+Potrzebna jest biblioteka ##ldap3## (##pip install -r requirements.txt## w venv MPAGR).
+
 === 10.12 Pozostałe sekcje ===
 
 ##nat444##: ##default_days## (7), ##max_rows## (500); ##database## i ##table## są zarezerwowane (nazwa zaszyta w zapytaniu).
@@ -1115,6 +1133,14 @@ curl -s -H "X-API-Key: $KEY" -H "content-type: application/json" \
   -d '{"login":"klient@example.invalid","host":"nadmierne logowania"}' "$URL/radius/deny"
 curl -s -X DELETE -H "X-API-Key: $KEY" "$URL/radius/deny?login=klient@example.invalid"
 {{/code}}
+
+=== Podgląd logowań dla innych działów ===
+
+Pod adresem ##/logowania## jest podstrona tylko do odczytu: próby logowania z powodami rozłączeń, błędne logowania i najczęściej łączący się. Nie ma na niej blokad, karty klienta, przycisków akcji ani reszty konsoli.
+
+Logowanie kontem domenowym przez LDAP. Sesja i ciasteczko są osobne: konto z tej strony nie ma dostępu do ##/ui## ani API, a klucze API i konta konsoli nie otwierają podglądu. Po restarcie MPAGR trzeba zalogować się ponownie. Po 5 błędnych hasłach dla loginu (albo 20 z jednego adresu) w ciągu 5 minut kolejne próby są wstrzymywane, żeby nie zablokować konta w domenie.
+
+Logowania, odmowy, wylogowania i każdy odczyt (z wyszukiwaną frazą) trafiają do ##dostepy-logowania.log## w katalogu logów. Haseł dziennik nie zawiera.
 
 === Adresy MAC i powody rozłączenia ===
 

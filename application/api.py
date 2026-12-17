@@ -19,6 +19,7 @@ from .auth import AuthManager
 from .mem import Mem
 from .paths import resolve
 from .web import create_web_router
+from .viewer import create_viewer_router
 from .metrics import metrics_enabled, metrics_open, render_metrics
 
 from redis.exceptions import RedisError
@@ -917,6 +918,8 @@ def create_app(app_ctx) -> FastAPI:
                         media_type="text/plain; version=0.0.4; charset=utf-8")
 
     api.include_router(create_web_router(app_ctx))
+    api.include_router(create_viewer_router(app_ctx.cfg or {}, logger, logins,
+                                            secure=auth.sessions.secure))
     api.include_router(create_grafana_router(app_ctx, read))
 
     return api

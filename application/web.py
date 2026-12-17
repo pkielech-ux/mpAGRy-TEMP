@@ -436,7 +436,8 @@ function fmtSpan(seconds){
   const s=Math.round(seconds), d=Math.floor(s/86400), p=n=>String(n).padStart(2,'0');
   return (d?d+'d ':'')+p(Math.floor(s%86400/3600))+':'+p(Math.floor(s%3600/60))+':'+p(s%60);
 }
-const loginLink=l=>l?`<a href="#" data-lgc="${esc(l)}">${esc(l)}</a>`:'<span class="dim">(pusty login)</span>';
+/* w podglądzie /logowania login jest zwykłym tekstem, bez przejścia do karty klienta */
+const loginLink=l=>l?(window._viewOnly?esc(l):`<a href="#" data-lgc="${esc(l)}">${esc(l)}</a>`):'<span class="dim">(pusty login)</span>';
 function bindLogins(box){
   box.querySelectorAll('[data-lgc]').forEach(a=>a.onclick=ev=>{
     ev.preventDefault(); ev.stopPropagation();
@@ -474,7 +475,7 @@ async function loginTop(st){
   try{
     const d=await api(`/radius/top?reply=${tab}&days=${st.days}&limit=${st.limit.top}`);
     if(CURRENT_VIEW!=='logins'||st.tab!==tab) return;
-    out.innerHTML='<div class="card">'+topTable(d.rows, tab==='rejected', true)+'</div>';
+    out.innerHTML='<div class="card">'+topTable(d.rows, tab==='rejected', window._canBlock)+'</div>';
     bindLogins(out); bindBlockButtons(out);
   }catch(e){ out.innerHTML=`<pre class="err">${esc(e.message)}</pre>`; }
 }
@@ -1328,7 +1329,7 @@ const views={
 
   logins: async el=>{
     const st=window._lg=window._lg||{tab:'events',status:'all',days:1,limit:{events:100,top:10},q:'',every:false,auto:false};
-    const tabs=[['events','Próby logowania'],['rejected','Błędne logowania'],['accepted','Najczęściej łączący się'],['deny','Blokady']];
+    const tabs=[['events','Próby logowania'],['rejected','Błędne logowania'],['accepted','Najczęściej łączący się'],['deny','Blokady']].filter(t=>!(window._viewOnly&&t[0]==='deny'));
     if(st.tab==='deny'){
       el.innerHTML='<div class="seg" id="lgtab">'+
         tabs.map(t=>`<button type="button" data-v="${t[0]}" class="${st.tab===t[0]?'sel':''}">${t[1]}</button>`).join('')+

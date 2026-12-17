@@ -254,6 +254,25 @@
     "speed": "64/64"
   },
 
+  "viewer": {
+    "enabled": false,
+    "session_minutes": 480,
+    "access_log": "dostepy-logowania.log",
+    "ldap": {
+      "url": "ldap://ldap.example.invalid:389",
+      "base_dn": "ou=firma,dc=example,dc=invalid",
+      "bind_dn": "${MPAGR_LDAP_BIND_DN}",
+      "bind_password": "${MPAGR_LDAP_BIND_PASSWORD}",
+      "user_attribute": "sAMAccountName",
+      "user_filter": "(&(objectCategory=person)(objectClass=user))",
+      "require_groups": [],
+      "nested_groups": true,
+      "start_tls": false,
+      "ca_file": "",
+      "timeout": 5
+    }
+  },
+
   "radius": {
     "secret": "${MPAGR_RADIUS_SECRET}",
     "dictionary": "data/dictionary",
