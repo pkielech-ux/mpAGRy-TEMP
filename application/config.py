@@ -26,7 +26,8 @@ DEFAULTS = {
         "colors": True, "max_bytes": 10485760, "backups": 5,
         "keep_recent": 500, "target_width": 14,
     },
-    "api": {"enable": True, "host": "127.0.0.1", "port": 8088, "token": None},
+    "api": {"enable": True, "host": "127.0.0.1", "port": 8088, "token": None,
+            "trusted_proxies": ["127.0.0.1"]},
     "router": {},
     "pppoe": {
         "source": "router",

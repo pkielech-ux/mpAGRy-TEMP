@@ -59,6 +59,9 @@ tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
 .alert.warn{border-color:#d29922;color:#d29922}
 .alert.info{border-color:#58a6ff;color:#58a6ff}
 .blocked-login{color:#ff7b72;font-weight:700}
+/* przyciski niedostępne dla roli zalogowanego konta */
+body.no-term [data-act="term"],body.no-term #nav button[data-t="terminate"],
+body.no-logs #nav button[data-t="logs"],body:not(.is-admin) #nav button[data-t="access"]{display:none}
 .tname .mark{margin-left:0;align-self:flex-start;width:fit-content}
 .bulk-bar{height:18px;background:#21262d;border-radius:5px;overflow:hidden;margin:8px 0}
 .bulk-fill{height:100%;background:#238636;transition:width .3s}
@@ -282,7 +285,7 @@ th.sort.on{color:var(--acc)}th.sort.on i{opacity:1}
     <button data-t="client">Klient</button><button data-t="logins">Logowania</button><button data-t="timeline">Oś czasu</button>
     <button data-t="nat444">NAT444</button><button data-t="actions">Akcje</button>
     <button data-t="terminate">Rozłączanie</button><button data-t="logs">Logi</button>
-    
+    <button data-t="access">Dostępy</button>
   </nav>
   <button class="ghost" id="btn-refresh" title="wymuś nowy odczyt sesji" style="display:none">Odczytaj z routerów</button>
   <span class="status" id="hdr-status"></span>
@@ -1370,6 +1373,35 @@ const views={
     return run();
   },
 
+  access: async el=>{
+    el.innerHTML=loader('ładowanie…');
+    const d=await api('/auth/access');
+    const tag=x=>`<span class="mark info">${esc(x)}</span>`;
+    const roles=Object.entries(d.roles).map(([r,s])=>`<tr><td><b>${esc(r)}</b></td><td>${s.map(tag).join(' ')}</td></tr>`).join('');
+    const scopes=Object.entries(d.scopes).map(([k,v])=>`<tr><td>${tag(k)}</td><td>${esc(v)}</td></tr>`).join('');
+    const keys=d.keys.length?d.keys.map(k=>`<tr><td>${esc(k.id)}</td><td>${esc(k.team||'')}</td><td>${esc(k.role)}</td>`+
+      `<td>${k.scopes.map(tag).join(' ')}</td><td>${esc(k.description)}</td>`+
+      `<td>${k.enabled?'<span class="ok">aktywny</span>':'<span class="dim">wyłączony</span>'}</td></tr>`).join('')
+      :'<tr><td colspan="6" class="dim">brak kluczy API</td></tr>';
+    const groups=Object.entries(d.groups.role_map).map(([g,r])=>`<tr><td>${esc(g)}</td><td>${esc(r)}</td></tr>`).join('');
+    const locals=d.local_users.map(u=>`<tr><td>${esc(u.user)}</td><td>${esc(u.role)}</td><td>${esc(u.team)}</td>`+
+      `<td>${u.enabled?'<span class="ok">aktywne</span>':'<span class="dim">wyłączone</span>'}</td></tr>`).join('')||
+      '<tr><td colspan="4" class="dim">brak kont lokalnych</td></tr>';
+    el.innerHTML=(d.problems.length?'<div class="card"><h3 style="margin-top:0">Do poprawienia w konfiguracji</h3>'+
+        d.problems.map(p=>`<div class="err">${esc(p)}</div>`).join('')+'</div>':'')+
+      '<div class="grid2">'+
+      `<div class="card"><h3 style="margin-top:0">Role</h3><table class="lgtab"><tbody>${roles}</tbody></table></div>`+
+      `<div class="card"><h3 style="margin-top:0">Zakresy</h3><table class="lgtab"><tbody>${scopes}</tbody></table></div></div>`+
+      `<div class="card"><h3 style="margin-top:0">Klucze API</h3><table class="lgtab"><thead><tr><th>id</th><th>zespół</th><th>rola</th>`+
+      `<th>zakresy</th><th>opis</th><th>stan</th></tr></thead><tbody>${keys}</tbody></table></div>`+
+      `<div class="grid2"><div class="card"><h3 style="margin-top:0">Grupy Linux a role</h3>`+
+      `<table class="lgtab"><thead><tr><th>grupa</th><th>rola</th></tr></thead><tbody>${groups}</tbody></table>`+
+      `<p class="dim">Bez dopasowania: rola „${esc(d.groups.default_role)}”.`+
+      `${d.groups.require_group?' Wymagana grupa: '+esc(d.groups.require_group)+'.':''}</p></div>`+
+      `<div class="card"><h3 style="margin-top:0">Konta lokalne</h3><table class="lgtab"><thead><tr><th>konto</th><th>rola</th>`+
+      `<th>zespół</th><th>stan</th></tr></thead><tbody>${locals}</tbody></table></div></div>`;
+  },
+
   nat444: async el=>{
     el.innerHTML=`<form id="fnat">
       <select id="nmode">
@@ -2061,7 +2093,7 @@ function bindNav(){
 /* Rozdziały instrukcji w dokumentacji, otwierane przyciskiem "?". */
 const HELP={stats:'widok-statystyki',sessions:'widok-sesje',client:'widok-klient',
   timeline:'widok-os-czasu',nat444:'widok-nat444',actions:'widok-akcje',
-  terminate:'widok-rozlaczanie',logs:'widok-logi',logins:'widok-logowania'};
+  terminate:'widok-rozlaczanie',logs:'widok-logi',logins:'widok-logowania',access:'dostepy-i-uprawnienia'};
 let CURRENT_VIEW='stats';
 function switchView(name){
   CURRENT_VIEW=name||'stats';
@@ -2186,6 +2218,9 @@ async function boot(){
     Object.assign(window._ui,(me&&me.ui)||{});
     $('#btn-refresh').style.display=(me&&me.can_refresh)?'':'none';
     window._canBlock=!!(me&&me.can_terminate);
+    document.body.classList.toggle('no-term',!(me&&me.can_terminate));
+    document.body.classList.toggle('no-logs',!(me&&me.can_logs));
+    document.body.classList.toggle('is-admin',!!(me&&me.can_admin));
   }catch(e){ showLogin(); return; }
   await loadRouters();
   switchView(CURRENT_VIEW);

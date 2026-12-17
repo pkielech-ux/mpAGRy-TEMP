@@ -393,11 +393,23 @@ class MPAGR:
         import uvicorn
         cfg = self.cfg.get("api", {}) or {}
         app = create_app(self)
+        listens_on_network = str(cfg.get("host", "127.0.0.1")) not in ("127.0.0.1", "localhost", "::1")
         tls = (cfg.get("tls") or {})
+        problems = list(self.auth.problems(listens_on_network))
+        if listens_on_network and not tls.get("enabled"):
+            problems.append("API nasłuchuje poza localhost bez TLS (api.tls.enabled=false)")
+        if ((self.cfg.get("metrics") or {}).get("enabled", True)
+                and (self.cfg.get("metrics") or {}).get("open", False)):
+            problems.append("metrics.open=true: /metrics (loginy klientów) bez uwierzytelnienia")
+        for problem in problems:
+            self.logger.display("e1", problem, "AUTH")
         scheme = "https" if tls.get("enabled") else "http"
         config = uvicorn.Config(
             app, host=cfg.get("host", "127.0.0.1"), port=int(cfg.get("port", 8088)),
             log_level="warning",
+            # Adres klienta z X-Forwarded-For tylko od wymienionych serwerów proxy (np. nginx).
+            proxy_headers=True,
+            forwarded_allow_ips=",".join(cfg.get("trusted_proxies") or ["127.0.0.1"]),
             ssl_certfile=tls.get("certfile") if tls.get("enabled") else None,
             ssl_keyfile=tls.get("keyfile") if tls.get("enabled") else None,
         )

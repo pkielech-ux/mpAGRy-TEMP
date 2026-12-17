@@ -9,6 +9,7 @@ import base64
 import re
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from fastapi import APIRouter, Request, Response
@@ -31,6 +32,20 @@ READ_ONLY_POSTS = re.compile(
     r"api/datasources/(?:proxy/)?(?:uid/)?[\w-]+/(?:resources/)?api/v1/"
     r"(?:query|query_range|series|labels|metadata)"
 )
+
+
+# Ścieżki Grafany z danymi kont, kluczy i ustawień; dla innych niż admin zamknięte,
+# bo proxy łączy się z Grafaną kontem usługi.
+ADMIN_ONLY = re.compile(
+    r"api/(?:admin|auth|users|serviceaccounts|access-control|teams|orgs|snapshots|"
+    r"cloudmigration|v1/provisioning|ruler|alertmanager|"
+    r"org/(?:users|invites)|user/(?:auth-tokens|revoke-auth-token|password)|"
+    r"plugins/[^/]+/settings)(?:/|$)", re.I)
+
+
+def admin_only(path):
+    """Czy ścieżka wymaga roli admin."""
+    return bool(ADMIN_ONLY.match(re.sub(r"/+", "/", path).strip("/")))
 
 
 def is_read_only(method, path):
@@ -95,15 +110,19 @@ def create_grafana_router(ctx, read_dependency):
                 and not principal.allows("admin")):
             return JSONResponse({"error": "operacja zapisu wymaga uprawnienia admin"},
                                 status_code=403)
+        if principal is not None and admin_only(path) and not principal.allows("admin"):
+            return JSONResponse({"error": "ta część Grafany wymaga uprawnienia admin"},
+                                status_code=403)
 
-        url = upstream + subpath + ("/" + path if path else "/")
+        url = upstream + subpath + ("/" + urllib.parse.quote(path, safe="/@:,=+$;~!*'()") if path else "/")
         if request.url.query:
             url += "?" + request.url.query
 
         headers = {}
         for key, value in request.headers.items():
             lowered = key.lower()
-            if lowered in HOP or lowered in ("cookie", "authorization", "accept-encoding"):
+            if lowered in HOP or lowered in ("cookie", "authorization", "accept-encoding",
+                                             "x-api-key"):
                 continue
             headers[key] = value
         headers["Accept-Encoding"] = "identity"

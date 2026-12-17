@@ -321,7 +321,8 @@ def create_viewer_router(config, logger, reports, secure=False, directory=None):
             raise HTTPException(status_code=401, detail="brak dostępu: sprawdź login i hasło")
         failures.clear(key)
         response.set_cookie(COOKIE, sessions.create(name), httponly=True, samesite="strict",
-                            secure=secure, max_age=sessions.ttl, path=BASE)
+                            secure=secure(request) if callable(secure) else secure,
+                            max_age=sessions.ttl, path=BASE)
         note(request, name, "zalogowano", True)
         return {"status": "ok"}
 

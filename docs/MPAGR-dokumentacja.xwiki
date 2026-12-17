@@ -1,6 +1,6 @@
 = MPAGR - dokumentacja operacyjna =
 
-**Wersja dokumentu:** 1.11 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
+**Wersja dokumentu:** 1.12 (2026-12-17) **Dotyczy:** proces ##main.py##, API HTTP, konsola web ##/ui##, konsola SSH, konsola lokalna **Repozytorium:** ##https://git.system.multiplay.pl/di/mpagry##
 
 ----
 
@@ -187,11 +187,14 @@ Konto nie ma praw roota ani shella. ##CAP_DAC_OVERRIDE## w unicie systemd jest j
 Uprawnienia wynikają z grup systemowych Linux mapowanych na role w ##auth.pam.role_map##.
 
 |=Grupa Linux|=Rola MPAGR|=Uprawnienia
-|##mpagr-admin## lub ##wheel##|##admin##|wszystko, także ##POST /mem/~{key~}##
-|##mpagr-operator## lub ##sudo##|##operator##|odczyt, CoA, rozłączanie, konsola
-|##mpagr-noc##|##noc##|odczyt, CoA, rozłączanie
-|##mpagr-readonly##|##readonly##|tylko ##GET##
+|##mpagr-admin## lub ##wheel##|##admin##|wszystko, także ##POST /mem/~{key~}## i lista dostępów
+|##mpagr-operator## lub ##sudo## (także ##adm##)|##operator##|odczyt, CoA, rozłączanie, logi, konsola
+|##mpagr-noc##|##noc##|odczyt, CoA, rozłączanie, logi
+|##mpagr-helpdesk##|##helpdesk##|odczyt i zmiana prędkości (CoA), bez rozłączania i logów
+|##mpagr-readonly##|##readonly##|tylko odczyt sesji, diagnostyki i logowań
 |brak dopasowania|##auth.pam.default_role##|domyślnie ##readonly##
+
+Uwaga: bez ##auth.pam.require_group## zalogować się może każde konto systemowe Linux z hasłem i dostaje co najmniej ##default_role##. Ustaw ##require_group## (np. ##mpagr##) i dodaj do niej osoby, które mają mieć dostęp. Członkowie ##wheel##, ##sudo## i ##adm## dostają role ##admin## i ##operator## automatycznie. Jeśli nie chcesz tego mapowania, podaj własne ##role_map##. Ostrzeżenia o takich ustawieniach pojawiają się w logu przy starcie i w widoku „Dostępy”.
 
 {{code language="bash"}}
 sudo groupadd -f mpagr-admin
@@ -213,15 +216,33 @@ cd /opt/mpagr
 === 5.3 Role i zakresy ===
 
 |=Rola|=##scopes##
-|##admin##|read, coa, terminate, shell, admin
-|##operator##|read, coa, terminate, shell
-|##noc##|read, coa, terminate
+|##admin##|read, coa, terminate, shell, logs, admin
+|##operator##|read, coa, terminate, shell, logs
+|##noc##|read, coa, terminate, logs
+|##helpdesk##|read, coa
 |##readonly##|read
 
 |=Zakres|=Endpointy
-|##read##|wszystkie ##GET##
-|##terminate##|##POST /coa##, ##/disconnect##, ##/diag/terminate##, ##/diag/terminate/bulk##, ##/diag/refresh##, ##/poll##, ##/refresh##
-|##admin##|##POST /mem/~{key~}##
+|##read##|##GET##: sesje, diagnostyka, logowania, blokady, zadania, statystyki; ##/guide## i ##/docs##
+|##coa##|##POST /coa##
+|##terminate##|##POST /disconnect##, ##/diag/terminate##, ##/diag/terminate/bulk##, ##/diag/refresh##, ##/poll##, ##/refresh##, dodawanie i usuwanie blokad (##/radius/deny##)
+|##logs##|##GET /log##, ##/logs/meta##, ##/logs/search##, ##/logs/download##
+|##shell##|konsola SSH i lokalna
+|##admin##|##POST /mem/~{key~}##, ##GET /auth/access##, zapis przez proxy Grafany, pełne dane ##auth## w ##/me## i ##/health##
+
+Rola nieznana albo zakresy wpisane w ##scopes## klucza zastępują domyślne zakresy roli. Klucz z własnymi ##scopes## bez ##logs## nie czyta logów. Rola ##admin## ma zawsze wszystko.
+
+Rozłączanie po dowolnym polu (##field## puste albo ##all##) z ##force## wymaga roli ##admin##, a kryterium musi mieć co najmniej 3 znaki. Zmiany (##/coa##, ##/disconnect##, ##/diag/terminate##, odświeżanie, blokady) są zapisywane w logu razem z nazwą konta lub klucza.
+
+Widok „Dostępy” (tylko admin) i ##GET /auth/access## pokazują role, zakresy, klucze API bez sekretów, mapę grup i konta lokalne oraz ostrzeżenia o ustawieniach obniżających bezpieczeństwo. Przyciski rozłączania, zakładki „Rozłączanie” i „Logi” są ukryte dla kont, które nie mają odpowiednich zakresów.
+
+==== Logowanie i klucze ====
+
+* Po 5 błędnych hasłach do jednego loginu albo 30 z jednego adresu w 5 minut kolejne próby dostają 429 (##auth.lockout##). Tak samo błędne klucze API z jednego adresu.
+* Ciasteczko sesji ma ##HttpOnly##, ##SameSite=Strict## i ##Secure## dla połączeń HTTPS. Żądania zmieniające dane z ciasteczkiem muszą mieć ten sam ##Origin## co strona.
+* Bez ##auth.session_secret## (min. 16 znaków) powstaje losowy sekret do restartu, więc sesje web wygasają po każdym restarcie. Ustaw ##MPAGR_SESSION_SECRET##.
+* W polu ##key## wartość 64 znaków hex jest traktowana jak skrót SHA-256. Klucz jawny podawaj dłuższy lub krótszy niż 64 znaki, a skrót w polu ##sha256##.
+* Za nginx ustaw ##api.trusted_proxies## na adres serwera, z którego nginx łączy się z MPAGR. Dopiero wtedy limity prób i dziennik pokazują prawdziwy adres klienta, a nie adres nginx.
 
 Ręczne odświeżanie (##/diag/refresh##, ##/refresh##, ##/poll## i przycisk „Odczytaj z routerów”) jest dostępne w sesji web tylko dla lokalnego konta z rolą ##admin## (##auth.local_users##). Klucze API z zakresem ##terminate## działają jak dotąd.
 
@@ -610,6 +631,7 @@ Oznaczenia: **A** = aktywne, **R** = bez wpływu na działanie, **D** = przestar
 |##tls.enabled##|false|A|HTTPS
 |##tls.certfile##|-|A|certyfikat PEM
 |##tls.keyfile##|-|A|klucz prywatny
+|##trusted_proxies[]##|["127.0.0.1"]|A|adresy proxy (nginx), którym wolno podawać adres klienta w ##X-Forwarded-For##
 
 Pola ##api.keys[]##: ##id##, ##key##, ##sha256##, ##description##, ##team##, ##role##, ##scopes##, ##enabled##.
 
@@ -624,7 +646,8 @@ Pola ##api.keys[]##: ##id##, ##key##, ##sha256##, ##description##, ##team##, ##r
 |##session_secret##|-|sekret HMAC ciasteczka
 |##session_ttl##|43200|czas sesji web [s]
 |##cookie##|mpagr_sid|nazwa ciasteczka
-|##cookie_secure##|false|wymaga HTTPS
+|##cookie_secure##|null|null = automatycznie (Secure przy HTTPS), true/false wymusza
+|##lockout##|5 / 30 / 300 s|##max_user##, ##max_ip##, ##max_key_ip##, ##window##: limity błędnych prób
 
 ##auth.pam##: ##enabled##, ##isolated## (domyślnie true - weryfikacja w subprocesie), ##isolated_timeout##, ##service##, ##services[]##, ##role_map##, ##default_role##, ##deny_users[]##, ##require_group##.
 
@@ -784,7 +807,7 @@ Parametry z poziomu ##gnmi## można nadpisać w ##gnmi.routers.<NAZWA>##.
 
 ##history_db##: ##enabled## (true), ##database## (agry; **nazwa wpisu w ##mysql.*##**, a nie bazy), ##table## (session_history), ##flush_seconds## (60), ##retention_days## (30), ##prune_every## (3600). Odczyt i zapis korzystają z tych samych ustawień.
 
-##metrics## (endpoint ##GET /metrics## dla Prometheusa): ##enabled## (true), ##open## (true), ##prefix## (mpagr), ##per_login## (true), ##include_ip##, ##include_kind##, ##include_counters## (false). Przy ##open: true## endpoint jest dostępny bez klucza i zawiera loginy, dlatego ogranicz dostęp firewallem. Przy ##open: false## wymagany jest klucz z zakresem ##read## (##X-API-Key## lub ##Authorization: Bearer##). Szczegóły i dashboard: ##docs/GRAFANA.md##.
+##metrics## (endpoint ##GET /metrics## dla Prometheusa): ##enabled## (true), ##open## (false), ##prefix## (mpagr), ##per_login## (true), ##include_ip##, ##include_kind##, ##include_counters## (false). Przy ##open: true## endpoint jest dostępny bez klucza i zawiera loginy, dlatego ogranicz dostęp firewallem (przy starcie w logu pojawia się ostrzeżenie). Domyślnie ##open: false##: wymagany jest klucz z zakresem ##read## (##X-API-Key## lub ##Authorization: Bearer##). Szczegóły i dashboard: ##docs/GRAFANA.md##.
 
 === 10.15 ##grafana## ===
 
@@ -906,7 +929,8 @@ Odtworzenie na nowej maszynie: instalacja, przywrócenie ##/etc/mpagr##, ##syste
 Auth: ##X-API-Key## albo ##Authorization: Bearer##, albo ciasteczko sesji (web).
 
 |=Metoda|=Ścieżka|=Zakres|=Opis
-|GET|##/health##|read|pełny status
+|GET|##/health##|read|pełny status (dane ##auth## tylko dla admina)
+|GET|##/auth/access##|admin|role, zakresy, klucze (bez sekretów), grupy, konta lokalne
 |GET|##/ui/status##|read|lekki status paska
 |GET|##/routers##|read|stan routerów
 |GET|##/config/routers##|read|lista do wyboru z liczbą sesji
@@ -934,7 +958,7 @@ Auth: ##X-API-Key## albo ##Authorization: Bearer##, albo ciasteczko sesji (web).
 |GET|##/metrics##|wg ##metrics.open##|metryki Prometheusa
 |GET|##/guide##, ##/guide/~{name~}##|-|dokumentacja w przeglądarce (pliki z ##docs/## katalogu aplikacji)
 |POST|##/refresh##, ##/ui/login##, ##/ui/logout##|terminate, -|odświeżenie, sesja web
-|POST|##/coa##|terminate|login lub ip, down, up, wait
+|POST|##/coa##|coa|login lub ip, down, up, wait
 |POST|##/disconnect##|terminate|login lub ip, wait
 |POST|##/diag/terminate##|terminate|field, match, router, method, force, dry_run, queue
 |POST|##/diag/terminate/bulk##|terminate|logins[], method, dry_run
@@ -944,10 +968,10 @@ Auth: ##X-API-Key## albo ##Authorization: Bearer##, albo ciasteczko sesji (web).
 |POST|##/poll##|terminate|wait
 |GET|##/jobs##|read|ostatnie zadania
 |GET|##/jobs/~{id~}##|read|wynik zadania
-|GET|##/log##|read|ostatnie linie
-|GET|##/logs/meta##|read|pliki logów
-|GET|##/logs/search##|read|start, end, pattern, limit
-|GET|##/logs/download##|read|start, end, pattern, fmt
+|GET|##/log##|logs|ostatnie linie
+|GET|##/logs/meta##|logs|pliki logów
+|GET|##/logs/search##|logs|start, end, pattern, limit
+|GET|##/logs/download##|logs|start, end, pattern, fmt
 |GET|##/mem##, POST ##/mem/~{key~}##|read, admin|flagi procesu
 |GET|##/ui##|-|konsola web
 

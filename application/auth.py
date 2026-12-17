@@ -35,7 +35,9 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import socket
+import threading
 import struct
 import subprocess
 import sys
@@ -116,10 +118,20 @@ PAM_NAMES = {
 }
 
 ROLE_SCOPES = {
-    "admin": ("read", "coa", "terminate", "shell", "admin"),
-    "operator": ("read", "coa", "terminate", "shell"),
-    "noc": ("read", "coa", "terminate"),
+    "admin": ("read", "coa", "terminate", "shell", "logs", "admin"),
+    "operator": ("read", "coa", "terminate", "shell", "logs"),
+    "noc": ("read", "coa", "terminate", "logs"),
+    "helpdesk": ("read", "coa"),
     "readonly": ("read",),
+}
+
+SCOPE_INFO = {
+    "read": "odczyt sesji, diagnostyki, logowań i blokad (wszystkie GET poza logami)",
+    "coa": "zmiana prędkości (POST /coa)",
+    "terminate": "rozłączanie, odczyt z routerów, dodawanie i usuwanie blokad",
+    "shell": "konsola SSH i lokalna",
+    "logs": "logi aplikacji (/log, /logs/*)",
+    "admin": "zmienne sterujące, proxy Grafany z zapisem, lista dostępów",
 }
 
 
@@ -515,7 +527,8 @@ class PamUserDirectory:
     """Mapuje grupy Linux na role MPAGR."""
 
     DEFAULT_MAP = {"mpagr-admin": "admin", "mpagr-operator": "operator",
-                   "mpagr-noc": "noc", "mpagr-readonly": "readonly",
+                   "mpagr-noc": "noc", "mpagr-helpdesk": "helpdesk",
+                   "mpagr-readonly": "readonly",
                    "wheel": "admin", "sudo": "operator", "adm": "operator"}
 
     def __init__(self, cfg=None):
@@ -914,6 +927,39 @@ class TacacsClient:
             return False
 
 
+class Throttle:
+    """Wstrzymuje kolejne próby po serii błędów: osobno dla loginu i dla adresu."""
+
+    def __init__(self, max_user=5, max_ip=30, window=300):
+        self.max_user, self.max_ip, self.window = max_user, max_ip, window
+        self._items = {}
+        self._lock = threading.Lock()
+
+    def _recent(self, key, now):
+        return [t for t in self._items.get(key, []) if t > now - self.window]
+
+    def blocked(self, user, ip):
+        """Czy login albo adres ma już za dużo błędów w oknie czasu."""
+        now = time.time()
+        with self._lock:
+            return (bool(user) and len(self._recent("u:" + user, now)) >= self.max_user
+                    or len(self._recent("i:" + ip, now)) >= self.max_ip)
+
+    def add(self, user, ip):
+        """Zapisuje nieudaną próbę."""
+        now = time.time()
+        with self._lock:
+            for key in (("u:" + user,) if user else ()) + ("i:" + ip,):
+                self._items[key] = self._recent(key, now) + [now]
+            if len(self._items) > 5000:
+                self._items = {k: v for k, v in self._items.items() if v and v[-1] > now - self.window}
+
+    def clear(self, user):
+        """Zeruje licznik loginu po udanym logowaniu."""
+        with self._lock:
+            self._items.pop("u:" + user, None)
+
+
 class SessionManager:
     """Tworzy i weryfikuje podpisane tokeny sesji web."""
     def __init__(self, secret, ttl=43200, cookie="mpagr_sid", secure=False):
@@ -981,12 +1027,21 @@ class AuthManager:
         self.directory = PamUserDirectory(pam_cfg)
 
         self.keys = [self._key_entry(k) for k in ((cfg.get("api") or {}).get("keys") or [])]
+        # Sekret sesji nie może być przewidywalny: bez własnego powstaje losowy do restartu.
+        secret = str(self.cfg.get("session_secret") or os.environ.get("MPAGR_SESSION_SECRET") or "")
+        self.secret_generated = len(secret) < 16
+        if self.secret_generated:
+            secret = secrets.token_hex(32)
+        lock = self.cfg.get("lockout") or {}
+        self.login_throttle = Throttle(int(lock.get("max_user", 5)), int(lock.get("max_ip", 30)),
+                                       int(lock.get("window", 300)))
+        self.key_throttle = Throttle(0, int(lock.get("max_key_ip", 30)), int(lock.get("window", 300)))
+        secure = self.cfg.get("cookie_secure")
         self.sessions = SessionManager(
-            secret=self.cfg.get("session_secret") or os.environ.get("MPAGR_SESSION_SECRET")
-            or "mpagr-%s" % (cfg.get("_path") or "local"),
+            secret=secret,
             ttl=int(self.cfg.get("session_ttl", 43200)),
             cookie=self.cfg.get("cookie", "mpagr_sid"),
-            secure=bool(self.cfg.get("cookie_secure", False)))
+            secure=None if secure is None else bool(secure))
 
         tac = cfg.get("tacacs", {}) or {}
         self.tacacs_enabled = bool(tac.get("enabled", False))
@@ -1015,6 +1070,54 @@ class AuthManager:
         """Zapisuje komunikat w logu."""
         if getattr(self, "logger", None) is not None:
             self.logger.display(level, text, "AUTH")
+
+    def cookie_secure(self, request):
+        """Flaga Secure ciasteczka: z konfiguracji, a bez niej według schematu żądania."""
+        if self.sessions.secure is not None:
+            return self.sessions.secure
+        return request.url.scheme == "https"
+
+    def problems(self, listens_on_network=False):
+        """Ustawienia obniżające bezpieczeństwo, do zapisania w logu przy starcie."""
+        found = []
+        if not self.enabled:
+            found.append("auth.enabled=false: każdy, kto dotrze do API, ma rolę admin"
+                         + (" (API nasłuchuje poza localhost!)" if listens_on_network else ""))
+        if self.secret_generated:
+            found.append("brak auth.session_secret (min. 16 znaków): sesje web wygasają przy "
+                         "każdym restarcie; ustaw MPAGR_SESSION_SECRET")
+        if (self.enabled and self.pam.enabled and self.mode in ("pam", "chain", "both", "auto")
+                and not self.directory.require_group):
+            found.append("auth.pam.require_group jest puste: każde konto systemowe Linux z hasłem "
+                         "dostaje przynajmniej rolę '%s'" % self.directory.default_role)
+        for name, entry in sorted(self.local_users.items()):
+            if entry.get("password") and not entry.get("password_sha256"):
+                found.append("konto lokalne '%s' ma hasło jawne; użyj password_sha256" % name)
+        for entry in self.keys:
+            if entry.get("enabled") is not False and entry.get("key") \
+                    and len(str(entry["key"])) < 24 and len(str(entry["key"])) != 64:
+                found.append("klucz API '%s' jest krótszy niż 24 znaki" % entry.get("id"))
+            if entry["_role"] not in ROLE_SCOPES and entry.get("scopes") is None:
+                found.append("klucz API '%s': nieznana rola '%s' (dostaje tylko read)"
+                             % (entry.get("id"), entry["_role"]))
+        return found
+
+    def access_overview(self):
+        """Kto i do czego ma dostęp: role, klucze API, mapa grup, konta lokalne (bez sekretów)."""
+        return {"roles": {role: list(scopes) for role, scopes in ROLE_SCOPES.items()},
+                "scopes": SCOPE_INFO,
+                "keys": self.keys_public(),
+                "groups": {"mode": self.mode, "role_map": self.directory.role_map,
+                           "default_role": self.directory.default_role,
+                           "require_group": self.directory.require_group,
+                           "deny_users": sorted(self.directory.deny_users)},
+                "local_users": [{"user": name, "role": str(e.get("role", "operator")).lower(),
+                                 "team": e.get("team", "default"),
+                                 "enabled": e.get("enabled", True) is not False}
+                                for name, e in sorted(self.local_users.items())],
+                "tacacs": {"enabled": bool(getattr(self, "tacacs", None)),
+                           "role": "operator"},
+                "problems": self.problems()}
 
     def _key_entry(self, entry):
         """Uzupełnia wpis klucza o rolę i uprawnienia."""
@@ -1251,8 +1354,10 @@ class AuthManager:
                 emit("e3", "account_login: %s" % exc)
             return False
 
-    def health(self):
-        """Zwraca stan mechanizmów uwierzytelniania."""
+    def health(self, full=True):
+        """Zwraca stan mechanizmów uwierzytelniania; bez full tylko to, co potrzebne każdemu."""
+        if not full:
+            return {"enabled": self.enabled}
         tacacs = getattr(self, "tacacs", None)
         return {"enabled": self.enabled, "mode": self.mode,
                 "config": self.config_path,

@@ -37,6 +37,7 @@
     "enable": true,
     "host": "127.0.0.1",
     "port": 8088,
+    "trusted_proxies": ["127.0.0.1"],
     "keys": [
       {
         "id": "monitoring",
@@ -59,7 +60,8 @@
     "session_secret": "${MPAGR_SESSION_SECRET}",
     "session_ttl": 43200,
     "cookie": "mpagr_sid",
-    "cookie_secure": false,
+    "cookie_secure": null,
+    "lockout": { "max_user": 5, "max_ip": 30, "max_key_ip": 30, "window": 300 },
     "pam": {
       "enabled": true,
       "isolated": true,
@@ -298,7 +300,7 @@
 
   "metrics": {
     "enabled": true,
-    "open": true,
+    "open": false,
     "prefix": "mpagr",
     "per_login": true,
     "include_ip": false,

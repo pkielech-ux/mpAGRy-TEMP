@@ -12,6 +12,10 @@ scrape_configs:
     # Po wdrozeniu gzip + lean metrics ~2 MB, ale zapas nie zaszkodzi.
     scrape_interval: 60s
     scrape_timeout: 120s
+    # Metryki wymagają klucza API (metrics.open=false, rola readonly wystarczy):
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/mpagr-api-key
     tls_config:
       insecure_skip_verify: true          # cert wewnetrzny
       # Dla weryfikacji po CA:

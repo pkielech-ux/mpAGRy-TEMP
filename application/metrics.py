@@ -271,4 +271,4 @@ def metrics_enabled(config=None):
 
 def metrics_open(config=None):
     """Informuje, czy metryki są dostępne bez uwierzytelnienia."""
-    return bool(((config or {}).get("metrics") or {}).get("open", True))
+    return bool(((config or {}).get("metrics") or {}).get("open", False))
