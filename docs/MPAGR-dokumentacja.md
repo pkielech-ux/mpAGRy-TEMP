@@ -1,6 +1,6 @@
 # MPAGR - dokumentacja operacyjna
 
-**Wersja dokumentu:** 1.3 (2026-12-16)  
+**Wersja dokumentu:** 1.4 (2026-12-17)  
 **Dotyczy:** proces `main.py`, API HTTP, konsola web `/ui`, konsola SSH, konsola lokalna  
 **Repozytorium:** `https://git.system.multiplay.pl/di/mpagry`
 
@@ -233,7 +233,7 @@ cd /opt/mpagr
 | `terminate` | `POST /coa`, `/disconnect`, `/diag/terminate`, `/diag/terminate/bulk`, `/diag/refresh`, `/poll`, `/refresh` |
 | `admin` | `POST /mem/{key}` |
 
-Ręczne odświeżanie (`/diag/refresh`, `/refresh`, `/poll` i przycisk „odśwież cache”) jest dostępne w sesji web tylko dla lokalnego konta z rolą `admin` (`auth.local_users`). Klucze API z zakresem `terminate` działają jak dotąd.
+Ręczne odświeżanie (`/diag/refresh`, `/refresh`, `/poll` i przycisk „Odczytaj z routerów”) jest dostępne w sesji web tylko dla lokalnego konta z rolą `admin` (`auth.local_users`). Klucze API z zakresem `terminate` działają jak dotąd.
 
 ### 5.4 Konta lokalne awaryjne
 
@@ -813,7 +813,7 @@ Okna czasowe `dni` obejmują wszystko, co w tym czasie trwało: sesje radacct i 
 
 Rozłączenia zbiorcze idą jedną serią: sesje są wyszukiwane raz, pogrupowane po routerach, z przerwą `pause_ms` między kolejnymi. Telnet (accel) i SSH (NE8000) używają jednej sesji na router; przy SSH polecenia wejścia do widoku AAA są wysyłane raz na serię. Limit `max_per_loop` nie dotyczy rozłączeń zleconych ręcznie listą loginów. Widoki i akcje korzystają z kopii sesji w pamięci procesu (bez RAW), odświeżanej po każdej zmianie cache w Redisie.
 
-Widok `actions` filtruje akcje na OK, błędy i pominięte; pominięte są domyślnie ukryte. Liczniki w górnym pasku to ostatni cykl porównania: zmiany prędkości (CoA), rozłączenia, różnice bez akcji (`ignored`), klienci z bazy bez sesji (`missing_db`) i sesje spoza bazy (`orphaned`).
+Widok „Akcje” filtruje akcje na OK, błędy i pominięte; pominięte są domyślnie ukryte. Liczniki w górnym pasku to ostatni cykl porównania: zmiany prędkości (CoA), rozłączenia, różnice bez akcji (`ignored`), klienci z bazy bez sesji (`missing_db`) i sesje spoza bazy (`orphaned`).
 
 ### 11.3 Przydatne polecenia
 
@@ -910,7 +910,7 @@ Auth: `X-API-Key` albo `Authorization: Bearer`, albo ciasteczko sesji (web).
 | GET | `/diag/action/{id}` | read | szczegóły akcji |
 | GET | `/grafana/config`, `/grafana/panels`, `/grafana/embed/{login}` | read | integracja z Grafaną |
 | GET | `/metrics` | wg `metrics.open` | metryki Prometheusa |
-| GET | `/guide`, `/guide/{name}` | - | dokumentacja w przeglądarce |
+| GET | `/guide`, `/guide/{name}` | - | dokumentacja w przeglądarce (pliki z `docs/` katalogu aplikacji) |
 | POST | `/refresh`, `/ui/login`, `/ui/logout` | terminate, - | odświeżenie, sesja web |
 | POST | `/coa` | terminate | login lub ip, down, up, wait |
 | POST | `/disconnect` | terminate | login lub ip, wait |
@@ -1046,3 +1046,50 @@ Pakiety w `requirements.txt` bez importu w kodzie: `prettytable`, `grpcio`, `pro
 | `table.py` | `render_kv`, `bar`, `flatten` |
 | `auth.py`, `paths.py`, `redis_server.py` | `AuthManager.keys_public`, `project_root`, `RedisProxy.raw`, `RedisGuard.health` |
 | `agr.py` | powtórzony `import time`, instrukcja `self.ppp = self.ppp` |
+
+---
+
+## 17. Konsola web - instrukcja
+
+Adres: `/ui`. Przycisk „?” w prawym górnym rogu otwiera opis bieżącego widoku. Ta dokumentacja jest pod `/guide`; serwer czyta ją z katalogu `docs/` aplikacji, więc po aktualizacji kodu pokazuje tę samą wersję.
+
+Górny pasek pokazuje liczbę sesji, wiek ostatniego odczytu, liczbę zadań w kolejce i wynik ostatniego porównania z bazą: CoA, rozłączenia, różnice bez akcji, offline (klienci z bazy bez sesji) i spoza bazy (sesje bez wpisu w bazie). Przycisk „Odczytaj z routerów” widzi tylko lokalne konto `admin`.
+
+### Widok Statystyki
+
+- Kafle: aktywne sesje, klienci w blokadzie, IPv6 ND i PD, transfer łączny.
+- Wykresy: sesje według routera, największe pobieranie i wysyłanie, czas trwania sesji, akcje z 24 godzin, sesje według prędkości.
+- „Sesje na interfejsach”: karta na router z liczbą sesji i transferem na interfejs. Długości pasków są porównywalne między routerami.
+
+### Widok Sesje
+
+- Wyszukiwanie po loginie, IP, kliencie, IPv6, PD, interfejsie, MAC, prędkości lub stanie; fraza ma co najmniej 2 znaki, puste pole oznacza wszystkie.
+- Kliknięcie nagłówka kolumny sortuje, ponowne kliknięcie odwraca kierunek.
+- „rozłącz zaznaczone” dotyczy zaznaczonych wierszy na widocznej stronie.
+- Czerwony wiersz to klient w blokadzie. Znaczniki przy IPv6 opisują różnice między bazą a routerem.
+
+### Widok Klient
+
+Podaj login lub IP. Karta pokazuje prędkość (router i baza), bieżące obciążenie, transfer w sesji, dane sesji, adresy i abonenta, a pod nią historię sesji, NAT444 i reguły firewalla. Pole „dni” ogranicza historię; dla dłuższej sesji jest ona liczona od zalogowania. Dla klienta offline widać ostatnią sesję.
+
+### Widok Oś czasu
+
+Login lub IP i okres (1, 3, 7, 30 dni albo własna liczba). Pasy pokazują sesje, adresy, prędkości i NAT w czasie. Kliknięcie paska otwiera szczegóły.
+
+### Widok NAT444
+
+- Po IP klienta lub loginie: aktywne przypisania oraz zakończone w wybranej liczbie dni.
+- Kto miał publiczny IP i port o danej porze: podaj publiczny IP, port i czas (puste pole oznacza teraz).
+- Wszystkie przypisania publicznego IP i portu.
+
+### Widok Akcje
+
+Lista wysłanych zmian prędkości i rozłączeń z wynikiem. Filtry: OK, błędy, pominięte (domyślnie ukryte) oraz pole tekstowe.
+
+### Widok Rozłączanie
+
+Rozłącza sesje pasujące do kryterium. Metoda wg routera: NE8000 przez RADIUS, accel-ppp przez Telnet. Powyżej limitu `pppoe.diagnostics.max_targets` potrzebne jest zaznaczenie „pomiń limit”.
+
+### Widok Logi
+
+Przeszukuje pliki logów w podanym zakresie czasu, z opcjonalnym filtrem tekstowym, i pozwala pobrać wynik.

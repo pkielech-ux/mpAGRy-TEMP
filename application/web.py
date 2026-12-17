@@ -244,6 +244,18 @@ th.sort.on{color:var(--acc)}th.sort.on i{opacity:1}
 .tag.ok{border-color:#238636;color:var(--ok)}.tag.diff{border-color:var(--warn);color:var(--warn)}
 .fields .mark{margin-left:6px}
 @media(max-width:800px){.ccards{grid-template-columns:1fr}}
+.helpbtn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;border:1px solid var(--bd);background:var(--panel);color:var(--acc);font-weight:700;text-decoration:none}
+.helpbtn:hover{border-color:var(--acc);background:#1f6feb;color:#fff}
+.ifgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));gap:12px;margin:6px 0 12px}
+.ifcard{border:1px solid var(--bd);border-radius:8px;background:#0b0e13;padding:12px 14px;min-width:0}
+.ifhead{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;margin-bottom:8px}
+.ifhead b{color:var(--acc);font-size:14px}
+.ifhead .big{margin-left:auto;font-size:20px;font-weight:700}
+.ifcard table{margin:0;table-layout:fixed}
+.ifcard th,.ifcard td{padding:3px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ifcard td.barc{vertical-align:middle}
+.ifcard .ibar{display:block}
+@media(max-width:520px){.ifgrid{grid-template-columns:1fr}.ifcard .opt{display:none}}
 @keyframes loader-spin{to{transform:rotate(360deg)}}
 @keyframes loader-in{to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.loader i{animation-duration:2.4s}}
@@ -251,15 +263,16 @@ th.sort.on{color:var(--acc)}th.sort.on i{opacity:1}
 <header>
   <b>MPAGR</b>
   <nav id="nav">
-    <button data-t="stats" class="on">stats</button><button data-t="sessions">sessions</button>
-    <button data-t="client">client</button><button data-t="timeline">timeline</button>
-    <button data-t="nat444">nat444</button><button data-t="actions">actions</button>
-    <button data-t="terminate">terminate</button><button data-t="logs">logs</button>
+    <button data-t="stats" class="on">Statystyki</button><button data-t="sessions">Sesje</button>
+    <button data-t="client">Klient</button><button data-t="timeline">Oś czasu</button>
+    <button data-t="nat444">NAT444</button><button data-t="actions">Akcje</button>
+    <button data-t="terminate">Rozłączanie</button><button data-t="logs">Logi</button>
     
   </nav>
-  <button class="ghost" id="btn-refresh" title="wymuś odczyt z routerów" style="display:none">odśwież cache</button>
+  <button class="ghost" id="btn-refresh" title="wymuś nowy odczyt sesji" style="display:none">Odczytaj z routerów</button>
   <span class="status" id="hdr-status"></span>
   <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+    <a class="helpbtn" id="help" href="/guide/MPAGR-dokumentacja.md#widok-statystyki" target="_blank" rel="noopener" title="Pomoc do tego widoku" aria-label="Pomoc">?</a>
     <span class="status" id="who"></span>
     <button class="ghost" id="logout" title="wyloguj">wyloguj</button>
   </span>
@@ -344,12 +357,16 @@ function markBadges(marks, prefix){
     .join('');
 }
 
+const COLUMN_LABELS={start:'początek',stop:'koniec',ip:'IP',session_id:'ID sesji',cause:'powód zakończenia',
+  duration:'czas trwania',rx:'pobrane',tx:'wysłane',nas:'NAS',active:'stan',public_ip:'publiczny IP',ports:'porty',
+  framed_ip:'IP klienta',minutes:'minuty',external_ip:'zewnętrzny IP'};
+
 function render(data,el){
   if(!data) return;
   (data.alerts||[]).forEach(m=>el.insertAdjacentHTML('beforeend',
     `<div class="alert ${esc(m.level)}">${esc(m.label)} — ${esc(m.title)}</div>`));
   if(data.summary){const s=data.summary;
-    el.insertAdjacentHTML('beforeend','<h3>Podsumowanie okna</h3><div class="kv">'+
+    el.insertAdjacentHTML('beforeend','<h3>Podsumowanie okresu</h3><div class="kv">'+
       Object.keys(s).map(k=>`<div>${esc(k)}</div><div>${esc(s[k])}</div>`).join('')+'</div>');}
   (data.kv||[]).forEach(b=>el.insertAdjacentHTML('beforeend',
     `<h3>${esc(b.title)}</h3><div class="kv">`+
@@ -359,7 +376,7 @@ function render(data,el){
     el.insertAdjacentHTML('beforeend',`<h3>${esc(t.title)} — ${rows.length}</h3>`);
     if(!rows.length){el.insertAdjacentHTML('beforeend','<p class="dim">(brak danych)</p>');return;}
     el.insertAdjacentHTML('beforeend','<table><thead><tr>'+
-      t.columns.map(c=>`<th class="${al[c]==='r'?'r':(al[c]==='c'?'c':'')}">${esc(c)}</th>`).join('')+
+      t.columns.map(c=>`<th class="${al[c]==='r'?'r':(al[c]==='c'?'c':'')}">${esc(COLUMN_LABELS[c]||c)}</th>`).join('')+
       '</tr></thead><tbody>'+
           rows.map((r,n)=>{
         const hot = r.some(v=>v===true||v==='YES'||String(v).toUpperCase()==='ACTIVE');
@@ -445,39 +462,47 @@ function chartTop(title, rows, cls, marks){
   return html+'</div>';
 }
 
+/* 1 sesja, 2 sesje, 5 sesji */
+function plural(n,one,few,many){
+  if(n===1) return one;
+  const d=n%10, h=n%100;
+  return d>=2&&d<=4&&(h<12||h>14)?few:many;
+}
+
+/* Osobna karta na router; długości pasków są porównywalne między kartami. */
 function chartIfaceGroups(rows, perPage){
   perPage=perPage||10;
   const groups={};
   (rows||[]).forEach(r=>{
     const rn=String(r[0]??'?');
-    (groups[rn]=groups[rn]||[]).push({iface:String(r[1]??'-'), n:Number(r[2])||0});
+    (groups[rn]=groups[rn]||[]).push({iface:String(r[1]??'-'), n:Number(r[2])||0, rx:r[3], tx:r[4]});
   });
-  const names=Object.keys(groups).sort((a,b)=>{
-    const sa=groups[a].reduce((s,x)=>s+x.n,0), sb=groups[b].reduce((s,x)=>s+x.n,0);
-    return sb-sa;
-  });
-  let html='<div class="card" style="margin-top:12px">'+
-    '<h3 style="margin-top:0">Obciążenie interfejsów '+
-    '<span class="dim">liczba sesji na interfejsie · wspólna skala dla wszystkich routerów</span></h3>';
-  if(!names.length) return html+'<p class="dim">brak danych</p></div>';
+  const total=rn=>groups[rn].reduce((s,x)=>s+x.n,0);
+  const names=Object.keys(groups).sort((a,b)=>total(b)-total(a));
+  let html='<h3 title="Długość paska odpowiada liczbie sesji; skala jest taka sama na wszystkich routerach">Sesje na interfejsach</h3>';
+  if(!names.length) return html+'<p class="dim">brak danych</p>';
   const max=Math.max.apply(null,[1].concat((rows||[]).map(r=>Number(r[2])||0)));
+  html+='<div class="ifgrid">';
   names.forEach((rn,gi)=>{
     const list=groups[rn].sort((a,b)=>b.n-a.n);
-    const total=list.reduce((s,x)=>s+x.n,0);
-    const id='ifg'+gi;
-    html+=`<div class="igroup"><div class="ihdr"><b>${esc(rn)}</b>`+
-      `<span class="dim">${list.length} interfejsów · ${total} sesji</span>`+
-      (list.length>perPage
-        ?`<button class="ghost tiny" data-ifmore="${id}">więcej</button>`:'')+
-      `</div><div class="ilist" data-iflist="${id}">`;
+    const sum=total(rn), id='ifg'+gi;
+    html+=`<section class="ifcard"><div class="ifhead"><b>${esc(rn)}</b>`+
+      `<span class="dim">${list.length} ${plural(list.length,'interfejs','interfejsy','interfejsów')} · `+
+      `średnio ${Math.round(sum/list.length)} na interfejs</span>`+
+      `<span class="big">${sum}<span class="dim" style="font-size:11px"> ${plural(sum,'sesja','sesje','sesji')}</span></span></div>`+
+      '<table><colgroup><col style="width:34%"><col><col style="width:52px"><col class="opt" style="width:82px"><col class="opt" style="width:82px"></colgroup>'+
+      '<thead><tr><th>interfejs</th><th></th><th class="r">sesje</th><th class="r opt" title="pobrane przez abonentów w bieżących sesjach">↓ pobrane</th>'+
+      `<th class="r opt" title="wysłane przez abonentów w bieżących sesjach">↑ wysłane</th></tr></thead><tbody data-iflist="${id}">`;
     list.forEach((x,i)=>{
       const w=Math.max(1,Math.round(x.n/max*100));
-      html+=`<div class="irow${i>=perPage?' ifhidden':''}" title="${esc(x.iface)} — ${x.n} sesji">`+
-        `<span class="iname">${esc(shortIface(x.iface))}</span>`+
-        `<span class="ibar"><i style="width:${w}%"></i></span>`+
-        `<span class="icount">${x.n}</span></div>`;
+      html+=`<tr class="${i>=perPage?'ifhidden':''}"><td title="${esc(x.iface)}">${esc(shortIface(x.iface))}</td>`+
+        `<td class="barc"><span class="ibar"><i style="width:${w}%"></i></span></td>`+
+        `<td class="r" title="${(100*x.n/sum).toFixed(1)}% sesji routera">${x.n}</td>`+
+        `<td class="r opt down-c">${esc(x.rx??'-')}</td><td class="r opt up-c">${esc(x.tx??'-')}</td></tr>`;
     });
-    html+='</div></div>';
+    html+='</tbody></table>'+(list.length>perPage
+      ?`<button class="ghost tiny" data-ifmore="${id}" data-less="Zwiń" data-more="Pokaż wszystkie (${list.length})">Pokaż wszystkie (${list.length})</button>`:'')+
+      '</section>';
   });
   return html+'</div>';
 }
@@ -513,7 +538,7 @@ function chartActions(hours){
     x:h.label.slice(0,2), n:(h.ok+h.err)||'',
     title:`${h.label} — OK ${h.ok}, błędy ${h.err}, pominięte ${h.skipped}`,
     parts:[[h.skipped,'s'],[h.err,'r'],[h.ok,'g']]}));
-  return `<div class="card"><h3 style="margin-top:0">Akcje — 24 h `+
+  return `<div class="card"><h3 style="margin-top:0">Akcje z ostatnich 24 godzin `+
     `<span class="dim">(<span class="ok">OK ${total('ok')}</span> · `+
     `<span class="err">błędy ${total('err')}</span> · pominięte ${total('skipped')})</span></h3>`+
     columns(items)+'</div>';
@@ -551,8 +576,7 @@ function chartBands(bands){
             title:`${b[0]} — ${b[1]} sesji`, parts:[[b[1],blocked?'bad':'']]};
   });
   if(rest) items.push({x:'inne',n:rest,title:`pozostałe prędkości — ${rest} sesji`,parts:[[rest,'s']]});
-  return '<div class="card"><h3 style="margin-top:0">Prędkości (down / up) '+
-    '<span class="dim">liczba sesji</span></h3>'+
+  return '<div class="card"><h3 style="margin-top:0" title="liczba sesji z daną prędkością na routerze">Sesje według prędkości</h3>'+
     (items.length?columns(items):'<p class="dim">brak danych</p>')+'</div>';
 }
 
@@ -578,22 +602,22 @@ function statsSummary(d){
   const tile=(k,v,sub,cls)=>`<div class="kpi ${cls||''}"><div class="k">${k}</div>`+
     `<div class="v">${esc(v)}</div><div class="s">${esc(sub||'')}</div></div>`;
   let html='<div class="kpis">'+
-    tile('Sesje',n,`${(x.routers||[]).filter(r=>r.up).length}/${(x.routers||[]).length} routerów UP`)+
+    tile('Aktywne sesje',n,`routery dostępne: ${(x.routers||[]).filter(r=>r.up).length} z ${(x.routers||[]).length}`)+
     tile('W blokadzie',x.blocked||0,pct(x.blocked||0),x.blocked?'bad':'')+
     tile('IPv6 ND',x.ipv6_nd||0,pct(x.ipv6_nd||0))+
     tile('IPv6 PD',x.ipv6_pd||0,pct(x.ipv6_pd||0))+
     tile('IPv6 nieużywany',x.ipv6_unused||0,'jest w bazie, brak na routerze')+
-    tile('Pobrane (RX)',x.rx||'-','suma aktywnych sesji')+
-    tile('Wysłane (TX)',x.tx||'-','suma aktywnych sesji')+'</div>';
+    tile('Pobrane',x.rx||'-','łącznie w aktywnych sesjach')+
+    tile('Wysłane',x.tx||'-','łącznie w aktywnych sesjach')+'</div>';
   html+='<div class="chips">'+(x.routers||[]).map(r=>
     `<span class="chip ${r.up?'up':'down'}" title="${esc(r.error||'')}">${r.up?'●':'✕'} `+
     `${esc(r.name)} · ${r.sessions}</span>`).join('')+'</div>';
   html+='<div class="chips dim">'+
-    `<span>cache ${x.cache_age===null?'-':x.cache_age+' s'}</span>·`+
-    `<span>statystyki z ${esc(String(x.computed_at||'').slice(11))}</span>·`+
-    `<span>zadania ${esc(x.jobs)}</span>·<span>orphan_policy ${esc(x.orphan_policy)}</span>·`+
+    `<span>ostatni odczyt ${x.cache_age===null?'-':x.cache_age+' s temu'}</span>·`+
+    `<span>przeliczono o ${esc(String(x.computed_at||'').slice(11))}</span>·`+
+    `<span>zadania w kolejce: ${esc(x.jobs)}</span>·<span title="pppoe.orphan_policy">sesje spoza bazy: ${x.orphan_policy==='terminate'?'rozłączane':'tylko raport'}</span>·`+
     `<span>wersja ${esc(x.version)}</span>`+
-    (x.dry_run?' <span class="chip warn">dry_run — akcje nie są wysyłane</span>':'')+
+    (x.dry_run?' <span class="chip warn">tryb testowy — akcje nie są wysyłane</span>':'')+
     (x.last_error?` <span class="chip bad" title="${esc(x.last_error)}">ostatni błąd: ${esc(String(x.last_error).slice(0,80))}</span>`:'')+
     '</div>';
   return html;
@@ -606,11 +630,11 @@ function drawStats(el, stats){
   const x=stats.dashboard||{};
   el.innerHTML=statsSummary(stats)+
     '<div class="grid2" style="margin-top:8px">'+
-      chartDonut('Sesje per router', rows('routery').map(r=>[r[0], Number(r[3])||0]))+
-      chartTop('Top 10 RX', rows('top 10 rx'), '', table('top 10 rx').marks)+
-      chartTop('Top 10 TX', rows('top 10 tx'), 'p', table('top 10 tx').marks)+'</div>'+
+      chartDonut('Sesje według routera', rows('routery').map(r=>[r[0], Number(r[3])||0]))+
+      chartTop('Najwięcej pobranych danych (top 10)', rows('top 10 rx'), '', table('top 10 rx').marks)+
+      chartTop('Najwięcej wysłanych danych (top 10)', rows('top 10 tx'), 'p', table('top 10 tx').marks)+'</div>'+
     '<div class="grid2" style="margin-top:12px">'+
-      chartBuckets('Uptime sesji', rows('uptime'), 0, 1, 'y')+
+      chartBuckets('Czas trwania sesji', rows('uptime'), 0, 1, 'y')+
       chartActions(x.actions_24h)+'</div>'+
     '<div class="grid2" style="margin-top:12px">'+
       blockedCard(table('klienci w blokadzie'), x.blocked||0)+
@@ -909,9 +933,9 @@ function drawTimeline(data,el){
 /* Widoki */
 /* klucz sortowania w API, gdy inny niż nazwa pola */
 const SORT_KEYS={username:'login',pppoe_ip:'ip',uptime_human:'uptime'};
-const SESS_COLS=[['username','login'],['pppoe_ip','ip'],['pppoe_ip6','ip6 /64'],
-  ['pppoe_ip6_dp','ip6 PD'],['user_group','User-Group'],['iface','iface'],['band','prędkość'],
-  ['uptime_human','uptime'],['router','router'],['client_id','client_id'],['state','state']];
+const SESS_COLS=[['username','login'],['pppoe_ip','IP'],['pppoe_ip6','IPv6 /64'],
+  ['pppoe_ip6_dp','IPv6 PD'],['user_group','User-Group'],['iface','interfejs'],['band','prędkość'],
+  ['uptime_human','czas sesji'],['router','router'],['client_id','ID klienta'],['state','stan']];
 window._ui={sessions_limit:50,sessions_sort:'uptime',sessions_direction:'asc',nat444_days:7,timeline_days:7};
 
 /* <option> z zaznaczoną wartością domyślną; wartość spoza listy jest dopisywana. */
@@ -1004,7 +1028,7 @@ const views={
   client: async el=>{
     el.innerHTML=`<form id="fcli"><input id="id" placeholder="IP lub login" size="34" required>
       <label class="dim">dni <input id="d" type="number" value="7" min="1" max="120" style="width:74px"></label>
-      <label class="dim"><input id="raw" type="checkbox"> RAW z routera</label>
+      <label class="dim"><input id="raw" type="checkbox"> surowe dane z routera</label>
       <button class="go">pokaż</button></form><div id="out"></div><div id="gr"></div>`;
     $('#fcli').onsubmit=runClient;
   },
@@ -1016,7 +1040,7 @@ const views={
       <button type="button" class="ghost" data-d="7">7d</button>
       <button type="button" class="ghost" data-d="30">30d</button></span>
       <input id="d" type="number" value="${window._ui.timeline_days}" min="1" max="120" style="width:74px">
-      <button class="go">rysuj</button></form><div id="out"></div>`;
+      <button class="go">pokaż</button></form><div id="out"></div>`;
     $('#fz').onsubmit=runTimeline;
     const mark=()=>el.querySelectorAll('#zoom button').forEach(
       b=>b.classList.toggle('sel',b.dataset.d===$('#d').value));
@@ -1032,8 +1056,8 @@ const views={
     el.innerHTML=`<form id="fnat">
       <select id="nmode">
         <option value="client">po IP klienta lub loginie</option>
-        <option value="find">publiczny IP + port (find)</option>
-        <option value="lookup">publiczny IP + port (lookup)</option>
+        <option value="find">kto miał publiczny IP i port o danej porze</option>
+        <option value="lookup">wszystkie przypisania publicznego IP i portu</option>
       </select>
       <input id="ip" placeholder="IP klienta albo login" size="28">
       <input id="pip" placeholder="publiczny IP (NATPublicAddress)" size="20">
@@ -1062,12 +1086,12 @@ const views={
       <option>ip</option><option>client</option><option>mac</option></select>
       <input id="m" placeholder="fraza" size="30" required>${routerOptions()}
         <select id="mth">
-          <option value="auto">Automatycznie wg routera</option>
+          <option value="auto">metoda wg routera</option>
           <option value="telnet">Telnet (accel-ppp)</option>
-          <option value="radius">RADIUS Disconnect (NE8000)</option>
-          <option value="ssh">SSH cut access-user (NE8000)</option>
+          <option value="radius">RADIUS (NE8000)</option>
+          <option value="ssh">SSH (NE8000)</option>
         </select>
-      <label class="dim"><input id="fr" type="checkbox"> force</label>
+      <label class="dim" title="wykonaj także powyżej limitu liczby sesji"><input id="fr" type="checkbox"> pomiń limit</label>
       <button class="danger">rozłącz</button></form><div id="out"></div>`;
     $('#fterm').onsubmit=runTerm;
   },
@@ -1203,10 +1227,10 @@ async function runShow(ev){
         }).join('')+
         `<td class="c"><div class="rowacts">${methodButtons(r)}`+
         `<button class="icon" data-act="client" `+
-        `data-ident="${esc(r.username)}" title="diagnostyka">`+
+        `data-ident="${esc(r.username)}" title="karta klienta">`+
         `${ICON.diag}</button>`+
         `<button class="icon" data-act="timeline" `+
-        `data-ident="${esc(r.username)}" title="timeline">`+
+        `data-ident="${esc(r.username)}" title="oś czasu">`+
         `${ICON.time}</button></div></td></tr>`;
     });
 
@@ -1275,14 +1299,14 @@ function clientActions(session, ident){
     return `<button class="icon r" data-act="term" data-login="${login}"
       data-ip="${ip}" data-method="telnet"
       title="rozłącz przez Telnet">${ICON.telnet}</button>
-      <button class="ghost" data-act="timeline" data-ident="${login}">timeline</button>`;
+      <button class="ghost" data-act="timeline" data-ident="${login}">Oś czasu</button>`;
   }
 
   return `<button class="danger" data-act="term" data-login="${login}"
-      data-ip="${ip}" data-method="radius">RADIUS Disconnect</button>
+      data-ip="${ip}" data-method="radius">Rozłącz (RADIUS)</button>
     <button class="ghost" data-act="term" data-login="${login}"
-      data-ip="${ip}" data-method="ssh">SSH cut</button>
-    <button class="ghost" data-act="timeline" data-ident="${login}">timeline</button>`;
+      data-ip="${ip}" data-method="ssh">Rozłącz (SSH)</button>
+    <button class="ghost" data-act="timeline" data-ident="${login}">Oś czasu</button>`;
 }
 
 async function loadGrafana(login, range){
@@ -1398,7 +1422,7 @@ function clientCardHtml(c){
     ['User-Group',text(c.user_group)],
     ['stan',text(c.state)],
     c.started===null||c.started===undefined?null:['usługa w bazie',Number(c.started)?'aktywna':'<span class="err">wyłączona</span>'],
-    ['client_id',text(c.client_id)],
+    ['ID klienta',text(c.client_id)],
     limitHtml(c.time_limit)]));
   const addresses=card('Adresy',fields([
     ['IPv4',text(c.ip)]].concat((c.ipv6||[]).map(p=>[p.label,ipv6Html(p)])).concat([
@@ -1461,11 +1485,11 @@ async function runClient(ev){
               '" data-method="telnet">Rozłącz (telnet)</button>';
       }else{
         html+='<button class="danger" data-act="term" data-login="'+esc(login)+
-              '" data-method="radius">Disconnect (RADIUS)</button>'+
+              '" data-method="radius">Rozłącz (RADIUS)</button>'+
               '<button class="ghost" data-act="term" data-login="'+esc(login)+
-              '" data-method="ssh">cut access-user (SSH)</button>';
+              '" data-method="ssh">Rozłącz (SSH)</button>';
       }
-      html+='<button class="ghost" data-act="timeline" data-ident="'+esc(login)+'">Timeline</button>'+
+      html+='<button class="ghost" data-act="timeline" data-ident="'+esc(login)+'">Oś czasu</button>'+
             '<button class="ghost" data-act="nat444" data-ip="'+esc(session.pppoe_ip||ident)+'">NAT444</button>'+
             '</div>';
       box.innerHTML=html;
@@ -1481,14 +1505,14 @@ async function runClient(ev){
 
 async function runTimeline(ev){
   if(ev&&ev.preventDefault) ev.preventDefault();
-  const out=$('#out'); out.innerHTML=loader('rysowanie osi czasu…');
+  const out=$('#out'); out.innerHTML=loader('ładowanie osi czasu…');
   try{
     const d=await api('/diag/timeline/'+encodeURIComponent($('#id').value.trim())+'?days='+$('#d').value);
-    out.innerHTML=`<h3>Timeline: ${esc(d.login||d.ident)}${d.ip?(' ('+esc(d.ip)+')'):''} — ${d.days} dni</h3>`;
+    out.innerHTML=`<h3>Oś czasu: ${esc(d.login||d.ident)}${d.ip?(' ('+esc(d.ip)+')'):''} — ${d.days} dni</h3>`;
     drawTimeline(d,out);
     (d.notes||[]).forEach(n=>out.insertAdjacentHTML('beforeend',`<p class="dim">${esc(n)}</p>`));
     if((d.sessions||[]).length){
-      render({tables:[{title:'Sesje RADIUS w oknie',
+      render({tables:[{title:'Sesje RADIUS w wybranym okresie',
         columns:['start','stop','ip','session_id','cause','duration','rx','tx','nas'],
         align:{duration:'r',rx:'r',tx:'r'},
         rows:d.sessions.map(s=>[s.start,s.stop,s.ip,s.session_id,s.cause,s.duration,s.rx,s.tx,s.nas])}]},out);
@@ -1497,7 +1521,7 @@ async function runTimeline(ev){
   return false;
 }
 const NAT_COLS=[['public_ip','publiczny IP'],['ports','porty'],
-  ['framed_ip','FramedIPAddress'],['session_id','Acct-Session-Id'],
+  ['framed_ip','IP klienta'],['session_id','ID sesji'],
   ['start','od'],['stop','do'],['stan','stan'],['minutes','min']];
 
 function natModeSync(){
@@ -1707,10 +1731,15 @@ function bindNav(){
     b.onclick=()=>switchView(b.dataset.t);
   });
 }
+/* Rozdziały instrukcji w dokumentacji, otwierane przyciskiem "?". */
+const HELP={stats:'widok-statystyki',sessions:'widok-sesje',client:'widok-klient',
+  timeline:'widok-os-czasu',nat444:'widok-nat444',actions:'widok-akcje',
+  terminate:'widok-rozlaczanie',logs:'widok-logi'};
 let CURRENT_VIEW='stats';
 function switchView(name){
   CURRENT_VIEW=name||'stats';
   if(window._sessTimer){ clearInterval(window._sessTimer); window._sessTimer=null; }
+  $('#help').href='/guide/MPAGR-dokumentacja.md#'+(HELP[CURRENT_VIEW]||HELP.stats);
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.t===CURRENT_VIEW));
   const el=$('#view'); el.innerHTML='';
   const fn=views[CURRENT_VIEW]||views.stats;
@@ -1727,12 +1756,12 @@ document.addEventListener('click', async ev=>{
       const hidden=list.querySelectorAll('.ifhidden');
       if(hidden.length){                       // rozwiń
         hidden.forEach(r=>r.classList.remove('ifhidden'));
-        more.textContent='mniej';
+        more.textContent=more.dataset.less||'mniej';
       }else{                                   // zwiń do 10
         Array.from(list.children).forEach((r,i)=>{
           if(i>=10) r.classList.add('ifhidden');
         });
-        more.textContent='więcej';
+        more.textContent=more.dataset.more||'więcej';
       }
     }
     return;
@@ -1774,8 +1803,8 @@ function setWho(principal){
 }
 /* Liczniki ostatniego porównania sesji z bazą. */
 const CYCLE_NAMES={
-  coa:['CoA','zmiany prędkości zlecone w ostatnim cyklu'],
-  disconnect:['rozłączenia','sesje do rozłączenia w ostatnim cyklu'],
+  coa:['CoA','zmiany prędkości zlecone przy ostatnim porównaniu'],
+  disconnect:['rozłączenia','sesje do rozłączenia przy ostatnim porównaniu'],
   ignored:['różnice bez akcji','router różni się od bazy, ale reguły nie przewidują akcji (np. brak IPv6)'],
   missing_db:['offline','klienci z bazy bez sesji na routerze'],
   orphaned:['spoza bazy','sesje na routerze bez wpisu w bazie']};
@@ -1795,14 +1824,14 @@ async function refreshStatus(){
   try{
     const s=await api('/ui/status');
     $('#hdr-status').innerHTML=
-      `sesje <b>${s.sessions}</b> · cache <b>${s.cache_age===null?'-':s.cache_age+'s'}</b>`+
+      `sesje <b>${s.sessions}</b> · odczyt <b>${s.cache_age===null?'-':s.cache_age+' s temu'}</b>`+
       ` · zadania <b>${s.jobs}</b>`+
-      (s.blocked?' · <span class="err">ZABLOKOWANY</span>':'')+
-      (s.ppp?` · <span class="dim">ostatni cykl:</span>${cycleHtml(s.ppp)}`:'');
+      (s.blocked?' · <span class="err">akcje zablokowane</span>':'')+
+      (s.ppp?` · <span class="dim">ostatnie porównanie:</span>${cycleHtml(s.ppp)}`:'');
   }catch(e){
     try{
       const d=await api('/sessions?limit=1');
-      $('#hdr-status').innerHTML=`sesje <b>${d.count}</b> · cache <b>${d.age===null?'-':d.age+'s'}</b>`;
+      $('#hdr-status').innerHTML=`sesje <b>${d.count}</b> · odczyt <b>${d.age===null?'-':d.age+' s temu'}</b>`;
     }catch(e2){ $('#hdr-status').textContent=''; }
   }
 }

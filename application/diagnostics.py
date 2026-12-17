@@ -1243,7 +1243,7 @@ class Diagnostics:
 
         if hist:
             result["tables"].append(_table(
-                "radacct (%s dni, %s sesji)" % (days, len(hist)),
+                "Historia sesji, ostatnie %s dni" % days,
                 RADACCT_COLS,
                 hist,
                 align=RADACCT_ALIGN,
@@ -1259,7 +1259,7 @@ class Diagnostics:
     def _customer_block(customer):
         """Buduje blok z danymi abonenta."""
         return _kv("Abonent (ISAS)", [
-            ("client_code", customer.get("client_code")),
+            ("kod klienta", customer.get("client_code")),
             ("nazwa", customer.get("name")),
             ("adres", customer.get("address")),
             ("ID", customer.get("id")),
@@ -1551,7 +1551,7 @@ class Diagnostics:
             if hist:
                 result["tables"].append(
                     _table(
-                        "radacct (%s, %s sesji)" % (window, len(hist)),
+                        "Historia sesji, %s" % (window if since else "ostatnie %s dni" % days),
                         RADACCT_COLS,
                         hist,
                         align=RADACCT_ALIGN,
@@ -1569,14 +1569,14 @@ class Diagnostics:
             if is_accel and client.nat1n:
                 result["tables"].append(
                     _table(
-                        "Historia NAT 1:N (AGRyPrzeladowanie)",
+                        "Historia NAT 1:N",
                         NAT1N_COLS,
                         client.nat1n,
                     )
                 )
             if firewall:
                 result["tables"].append(
-                    _table("Firewall (forward)", FW_COLS, firewall, align=FW_ALIGN)
+                    _table("Reguły firewalla (forward)", FW_COLS, firewall, align=FW_ALIGN)
                 )
             if include_raw and isinstance(getattr(client, "raw", None), dict):
                 rows = [
