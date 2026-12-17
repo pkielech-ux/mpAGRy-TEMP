@@ -249,6 +249,11 @@
     "prune_every": 3600
   },
 
+  "deny": {
+    "network": "192.168.120.0/23",
+    "speed": "64/64"
+  },
+
   "radius": {
     "secret": "${MPAGR_RADIUS_SECRET}",
     "dictionary": "data/dictionary",

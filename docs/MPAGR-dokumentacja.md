@@ -1,6 +1,6 @@
 # MPAGR - dokumentacja operacyjna
 
-**Wersja dokumentu:** 1.9 (2026-12-17)  
+**Wersja dokumentu:** 1.10 (2026-12-17)  
 **Dotyczy:** proces `main.py`, API HTTP, konsola web `/ui`, konsola SSH, konsola lokalna  
 **Repozytorium:** `https://git.system.multiplay.pl/di/mpagry`
 
@@ -752,6 +752,13 @@ Lista sesji w konsoli web jest dzielona na strony po `sessions_limit` (lub warto
 | `nas_fallback` | true | NAS z configu, gdy brak w radacct |
 | `coa_attributes` | Huawei-* | mapowanie prędkości |
 
+### `deny`
+
+| Parametr | Domyslnie | Opis |
+|---|---|---|
+| `network` | 192.168.120.0/23 | pula adresów dla ręcznych blokad |
+| `speed` | 64/64 | prędkość wpisywana do `deny_pppoe` |
+
 ### 10.12 Pozostałe sekcje
 
 `nat444`: `default_days` (7), `max_rows` (500); `database` i `table` są zarezerwowane (nazwa zaszyta w zapytaniu).
@@ -929,6 +936,10 @@ Auth: `X-API-Key` albo `Authorization: Bearer`, albo ciasteczko sesji (web).
 | GET | `/diff` | read | ostatnie porównanie |
 | GET | `/radius/events` | read | limit, status (all, ok, rejected, ended), q, every |
 | GET | `/radius/top` | read | reply (rejected, accepted), days, limit |
+| GET | `/radius/deny` | read | q |
+| GET | `/radius/deny/next-ip` | read | - |
+| POST | `/radius/deny` | terminate | login, host, ip, disconnect |
+| DELETE | `/radius/deny` | terminate | login, disconnect |
 | GET | `/nat444` | read | ip albo login, days, limit, active_only |
 | GET | `/nat444/find`, `/nat444/lookup`, `/nat444/session/{id}` | read | wyszukiwanie po adresie, porcie, sesji |
 | GET | `/diag/history_mysql/{ident}` | read | próbki z `session_history` |
@@ -1120,7 +1131,26 @@ curl -s -H "X-API-Key: $KEY" "$URL/radius/top?reply=rejected&days=1&limit=10"
 curl -s -H "X-API-Key: $KEY" "$URL/radius/top?reply=accepted&days=7&limit=100"
 ```
 
-`/radius/events` zwraca `rows`: `login`, `time`, `state` (`ok`, `rejected`, `ended`), a dla znalezionej sesji też `router`, `port`, `ip`, `mac`, `start`, `update`, `stop`, `seconds`, `cause`, `cause_code`. `/radius/top` zwraca `rows`: `login`, `attempts`, `last_day`, `online`.
+`/radius/events` zwraca `rows`: `login`, `time`, `state` (`ok`, `rejected`, `ended`), a dla znalezionej sesji też `router`, `port`, `ip`, `mac`, `start`, `update`, `stop`, `seconds`, `cause`, `cause_code`. `/radius/top` zwraca `rows`: `login`, `attempts`, `last_day`, `online`, `blocked`.
+
+### Blokady PPPoE
+
+Zakładka „Blokady” w Logowaniach zarządza tabelą `radius.deny_pppoe`. Wpis dostaje adres z puli `deny.network`, prędkość `deny.speed`, opis (kolumna `host`, zapisywany bez polskich znaków) i losowe hasło, którego konsola nie odczytuje. Puste pole adresu oznacza pierwszy wolny: niezajęty we wpisach `deny_pppoe`, `wwnet_pppoe`, `test_pppoe` ani przez aktywną sesję. Przycisk „zablokuj” przy błędnych i najczęstszych logowaniach otwiera formularz z wpisanym loginem. Loginów IPoE nie można tu dodać.
+
+Blokada działa od następnego logowania klienta, dlatego domyślnie trwająca sesja tego loginu (i tylko jego) jest rozłączana. To samo dzieje się po usunięciu wpisu, żeby klient wrócił do zwykłych ustawień. Stan wpisu:
+
+- „w blokadzie” - klient ma sesję z adresem z wpisu,
+- „sesja sprzed blokady” - ma sesję z innym adresem (także przez chwilę po rozłączeniu, do następnego odczytu z routera),
+- „offline” - nie ma sesji.
+
+Źródło `deny` musi być na liście `pppoe.sources`, inaczej MPAGR potraktuje zablokowane sesje jako nieobecne w bazie. Konto bazy potrzebuje `SELECT`, `INSERT` i `DELETE` na `radius.deny_pppoe`. Dodawać i usuwać mogą role z prawem `terminate`.
+
+```bash
+curl -s -H "X-API-Key: $KEY" "$URL/radius/deny"
+curl -s -H "X-API-Key: $KEY" -H "content-type: application/json" \
+  -d '{"login":"klient@example.invalid","host":"nadmierne logowania"}' "$URL/radius/deny"
+curl -s -X DELETE -H "X-API-Key: $KEY" "$URL/radius/deny?login=klient@example.invalid"
+```
 
 ### Adresy MAC i powody rozłączenia
 

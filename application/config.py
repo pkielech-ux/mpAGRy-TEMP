@@ -54,6 +54,7 @@ DEFAULTS = {
             "unit": "Huawei-AVpair",
         },
     },
+    "deny": {"network": "192.168.120.0/23", "speed": "64/64"},
     "mysql": {},
     "pgsql": {},
 }

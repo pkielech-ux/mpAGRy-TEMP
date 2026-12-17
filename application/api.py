@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .blocks import BlockError, DenyList
 from .logins import LoginReports
 from .auth import AuthManager
 from .mem import Mem
@@ -39,6 +40,14 @@ class CoaRequest(BaseModel):
     down: Optional[int] = None
     up: Optional[int] = None
     wait: bool = False
+
+
+class BlockRequest(BaseModel):
+    """Nowa blokada PPPoE; bez adresu IP wybierany jest pierwszy wolny."""
+    login: str
+    host: str
+    ip: Optional[str] = None
+    disconnect: bool = True
 
 
 class DisconnectRequest(BaseModel):
@@ -144,6 +153,7 @@ def create_app(app_ctx) -> FastAPI:
     diag = app_ctx.diag
     logins = LoginReports(app_ctx.cfg, logger, routers=getattr(app_ctx, "routers", None),
                           cache=getattr(app_ctx, "cache", None))
+    deny = DenyList(app_ctx.cfg, logger, cache=getattr(app_ctx, "cache", None), diag=diag)
     auth = getattr(app_ctx, "auth", None) or AuthManager(app_ctx.cfg, logger)
     app_ctx.auth = auth
     cfg = app_ctx.cfg or {}
@@ -236,6 +246,7 @@ def create_app(app_ctx) -> FastAPI:
         return {"principal": principal.to_dict() if principal else None,
                 "auth": auth.health(),
                 "can_refresh": may_refresh(principal),
+                "can_terminate": principal is None or principal.allows("terminate"),
                 "ui": diag.ui_settings()}
 
     @api.get("/ui/status", dependencies=[read])
@@ -572,7 +583,56 @@ def create_app(app_ctx) -> FastAPI:
     def radius_top(reply: str = Query("rejected", pattern="^(rejected|accepted)$"),
                    days: int = Query(1, ge=1, le=90), limit: int = Query(10, ge=1, le=500)):
         """Zwraca loginy z największą liczbą błędnych albo udanych logowań."""
-        return login_report("top", reply=reply, days=days, limit=limit)
+        result = login_report("top", reply=reply, days=days, limit=limit)
+        try:
+            blocked = deny.logins()
+        except Exception as exc:
+            logger.display("err", "blokady: %s" % exc, "DB")
+            return result
+        return dict(result, rows=[dict(row, blocked=row["login"].lower() in blocked)
+                                  for row in result["rows"]])
+
+    # Blokady PPPoE (radius.deny_pppoe)
+    def deny_call(method, *args, **kwargs):
+        """Wywołuje operację na blokadach i zamienia błędy na kody HTTP."""
+        try:
+            return getattr(deny, method)(*args, **kwargs)
+        except BlockError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc))
+        except Exception as exc:
+            logger.display("err", "blokady: %s" % exc, "DB")
+            raise HTTPException(status_code=503, detail="baza RADIUS: %s" % exc)
+
+    def account_deny(principal, command, result):
+        """Zapisuje w dzienniku, kto zmienił blokadę."""
+        if principal is not None:
+            auth.account_command(principal, command, result["login"],
+                                 status=(result["disconnect"] or {}).get("status", "ok"))
+
+    @api.get("/radius/deny", dependencies=[read])
+    def radius_deny(q: str = Query("", max_length=64)):
+        """Zwraca blokady ze stanem sesji klienta."""
+        return deny_call("list", q)
+
+    @api.get("/radius/deny/next-ip", dependencies=[read])
+    def radius_deny_next_ip():
+        """Zwraca pierwszy wolny adres z puli blokad."""
+        return deny_call("next_ip")
+
+    @api.post("/radius/deny")
+    def radius_deny_add(body: BlockRequest, principal=Depends(require("terminate"))):
+        """Dodaje blokadę loginu."""
+        result = deny_call("add", body.login, body.host, ip=body.ip, disconnect=body.disconnect)
+        account_deny(principal, "deny-add", result)
+        return result
+
+    @api.delete("/radius/deny")
+    def radius_deny_remove(login: str = Query(..., max_length=64), disconnect: bool = True,
+                           principal=Depends(require("terminate"))):
+        """Usuwa blokadę loginu."""
+        result = deny_call("remove", login, disconnect=disconnect)
+        account_deny(principal, "deny-remove", result)
+        return result
 
 
     # Logi

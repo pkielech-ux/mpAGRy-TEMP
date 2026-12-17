@@ -445,14 +445,26 @@ function bindLogins(box){
   });
 }
 
-function topTable(rows, bad){
+const blockBtn=l=>window._canBlock&&l&&!/^([0-9a-f]{4}[:.-]?){3}@/i.test(l)
+  ?`<button type="button" class="ghost tiny" data-block="${esc(l)}">zablokuj</button>`:'';
+function openBlock(login){
+  window._lg=window._lg||{status:'all',days:1,limit:{events:100,top:10},q:'',every:false,auto:false};
+  window._lg.tab='deny'; window._lg.prefill=login; switchView('logins');
+}
+function bindBlockButtons(box){
+  box.querySelectorAll('[data-block]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();openBlock(b.dataset.block);});
+}
+
+function topTable(rows, bad, actions){
   if(!rows.length) return '<p class="dim">brak danych</p>';
   const max=Math.max(1,...rows.map(r=>r.attempts));
   return '<table class="toplist"><thead><tr><th>login</th><th></th><th class="r">'+
-    (bad?'błędne próby':'połączenia')+'</th><th></th></tr></thead><tbody>'+
+    (bad?'błędne próby':'połączenia')+'</th><th></th>'+(actions?'<th></th>':'')+'</tr></thead><tbody>'+
     rows.map(r=>`<tr><td>${loginLink(r.login)}</td><td class="barc"><span class="ibar">`+
       `<i class="${bad?'bad':''}" style="width:${Math.max(1,Math.round(r.attempts/max*100))}%"></i></span></td>`+
-      `<td class="r">${r.attempts}</td><td>${r.online?'<span class="mark ipoe">online</span>':''}</td></tr>`).join('')+
+      `<td class="r">${r.attempts}</td><td>${r.online?'<span class="mark ipoe">online</span>':''}`+
+      `${r.blocked?'<span class="mark bad">zablokowany</span>':''}</td>`+
+      (actions?`<td class="r">${r.blocked?'':blockBtn(r.login)}</td>`:'')+'</tr>').join('')+
     '</tbody></table>';
 }
 
@@ -462,8 +474,8 @@ async function loginTop(st){
   try{
     const d=await api(`/radius/top?reply=${tab}&days=${st.days}&limit=${st.limit.top}`);
     if(CURRENT_VIEW!=='logins'||st.tab!==tab) return;
-    out.innerHTML='<div class="card">'+topTable(d.rows, tab==='rejected')+'</div>';
-    bindLogins(out);
+    out.innerHTML='<div class="card">'+topTable(d.rows, tab==='rejected', true)+'</div>';
+    bindLogins(out); bindBlockButtons(out);
   }catch(e){ out.innerHTML=`<pre class="err">${esc(e.message)}</pre>`; }
 }
 
@@ -493,10 +505,88 @@ async function loginEvents(st, quiet){
                     :[['czas aktualizacji',r.update||'brak'],['koniec sesji','trwa']]),
           ['powód rozłączenia',r.cause]];
       tr.insertAdjacentHTML('afterend','<tr class="det"><td colspan="6"><div class="lgdet">'+
-        items.filter(x=>x[1]).map(x=>`<span><small>${x[0]}</small>${esc(x[1])}</span>`).join('')+'</div></td></tr>');
+        items.filter(x=>x[1]).map(x=>`<span><small>${x[0]}</small>${esc(x[1])}</span>`).join('')+
+        (r.state==='rejected'?blockBtn(r.login):'')+'</div></td></tr>');
+      bindBlockButtons(tr.nextElementSibling);
     });
     bindLogins(out);
   }catch(e){ out.innerHTML=`<pre class="err">${esc(e.message)}</pre>`; }
+}
+
+/* Ręczne blokady PPPoE (radius.deny_pppoe) */
+function blockNote(d){
+  if(!d) return 'sesja nie była rozłączana';
+  if(d.status==='ok') return 'sesja rozłączona';
+  if(d.status==='offline') return 'klient nie ma teraz sesji';
+  return 'sesji nie rozłączono: '+(d.error||d.status);
+}
+async function loginDeny(st){
+  const out=$('#out'), can=window._canBlock;
+  const prefill=st.prefill||''; st.prefill='';
+  out.innerHTML=(can?'<div class="card"><h3 style="margin-top:0">Nowa blokada</h3><form id="fdeny">'+
+      `<input id="dl" placeholder="login PPPoE" size="24" maxlength="64" required value="${esc(prefill)}">`+
+      '<input id="dh" placeholder="opis, np. powód blokady" size="34" maxlength="64" required>'+
+      '<input id="di" placeholder="adres IP" size="30">'+
+      '<label class="dim"><input type="checkbox" id="dd" checked> rozłącz trwającą sesję</label>'+
+      '<button class="go">zablokuj</button></form><div class="dim" id="dhint"></div></div>':'')+
+    '<form id="fdq"><input id="dq" placeholder="szukaj: login, IP, opis" size="30">'+
+    (can?'<label class="dim"><input type="checkbox" id="dr" checked> po usunięciu rozłącz sesję</label>':'')+
+    '</form><div id="dlist"></div>';
+  const list=$('#dlist');
+  let rows=[];
+  const label={blocked:'<span class="mark bad">w blokadzie</span>',
+    pending:'<span class="mark warn">sesja sprzed blokady</span>',offline:'<span class="dim">offline</span>'};
+  const draw=()=>{
+    const q=$('#dq').value.trim().toLowerCase();
+    const seen=rows.filter(r=>!q||[r.login,r.ip,r.host].some(v=>String(v).toLowerCase().includes(q)));
+    list.innerHTML=seen.length?`<p class="dim">Wpisów: ${seen.length}</p><table class="lgtab"><thead><tr><th>login</th>`+
+      '<th>adres IP</th><th>prędkość</th><th>opis</th><th>stan</th><th></th></tr></thead><tbody>'+
+      seen.map(r=>`<tr><td>${loginLink(r.login)}</td><td>${esc(r.ip)}</td><td>${esc(r.speed)}</td>`+
+        `<td>${esc(r.host)}</td><td>${label[r.state]}${r.router?' <span class="dim">'+esc(r.router)+'</span>':''}</td>`+
+        `<td class="r">${can?`<button type="button" class="ghost tiny" data-del="${esc(r.login)}">usuń</button>`:''}</td></tr>`).join('')+
+      '</tbody></table>':'<p class="dim">brak blokad</p>';
+    bindLogins(list);
+    list.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+      const login=b.dataset.del, drop=$('#dr').checked;
+      if(!confirm(`Usunąć blokadę ${login}${drop?' i rozłączyć sesję':''}?`)) return;
+      b.disabled=true;
+      try{
+        const d=await api(`/radius/deny?login=${encodeURIComponent(login)}&disconnect=${drop}`,{method:'DELETE'});
+        toast(`Usunięto blokadę <b>${esc(d.login)}</b>; ${esc(blockNote(d.disconnect))}.`,'ok');
+        await load();
+      }catch(e){ b.disabled=false; toast(esc(e.message),'err'); }
+    });
+  };
+  const load=async()=>{
+    try{
+      const d=await api('/radius/deny');
+      if(CURRENT_VIEW!=='logins'||st.tab!=='deny') return;
+      rows=d.rows; draw();
+      const hint=$('#dhint');
+      if(hint) hint.innerHTML=`Pula ${esc(d.network)}, prędkość ${esc(d.speed)}. Puste pole adresu oznacza pierwszy wolny.`+
+        (d.in_sources?'':' <span class="err">Źródło „deny” jest wyłączone w pppoe.sources.</span>');
+      if(can) api('/radius/deny/next-ip').then(n=>{ const f=$('#di'); if(f) f.placeholder=n.ip+' (pierwszy wolny)'; })
+        .catch(e=>{ const h=$('#dhint'); if(h) h.textContent=e.message; });
+    }catch(e){ list.innerHTML=`<pre class="err">${esc(e.message)}</pre>`; }
+  };
+  $('#fdq').onsubmit=ev=>ev.preventDefault();
+  $('#dq').oninput=draw;
+  if(can) $('#fdeny').onsubmit=async ev=>{
+    ev.preventDefault();
+    const btn=$('#fdeny button'); btn.disabled=true;
+    try{
+      const d=await api('/radius/deny',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({login:$('#dl').value.trim(),host:$('#dh').value.trim(),
+          ip:$('#di').value.trim()||null,disconnect:$('#dd').checked})});
+      toast(`Zablokowano <b>${esc(d.login)}</b> z adresem ${esc(d.ip)}; ${esc(blockNote(d.disconnect))}.`,'ok');
+      $('#dl').value=''; $('#dh').value=''; $('#di').value='';
+      await load();
+    }catch(e){ toast(esc(e.message),'err'); }
+    btn.disabled=false;
+  };
+  list.innerHTML=loader('ładowanie blokad…');
+  await load();
+  if(prefill&&can&&$('#dh')) $('#dh').focus();
 }
 
 /* Zestawienia w statystykach ładują się osobno, żeby nie opóźniać reszty. */
@@ -1238,7 +1328,14 @@ const views={
 
   logins: async el=>{
     const st=window._lg=window._lg||{tab:'events',status:'all',days:1,limit:{events:100,top:10},q:'',every:false,auto:false};
-    const tabs=[['events','Próby logowania'],['rejected','Błędne logowania'],['accepted','Najczęściej łączący się']];
+    const tabs=[['events','Próby logowania'],['rejected','Błędne logowania'],['accepted','Najczęściej łączący się'],['deny','Blokady']];
+    if(st.tab==='deny'){
+      el.innerHTML='<div class="seg" id="lgtab">'+
+        tabs.map(t=>`<button type="button" data-v="${t[0]}" class="${st.tab===t[0]?'sel':''}">${t[1]}</button>`).join('')+
+        '</div><div id="out"></div>';
+      el.querySelectorAll('#lgtab button').forEach(b=>b.onclick=()=>{st.tab=b.dataset.v;switchView('logins');});
+      return loginDeny(st);
+    }
     const top=st.tab!=='events';
     el.innerHTML='<div class="seg" id="lgtab">'+
       tabs.map(t=>`<button type="button" data-v="${t[0]}" class="${st.tab===t[0]?'sel':''}">${t[1]}</button>`).join('')+'</div>'+
@@ -2087,6 +2184,7 @@ async function boot(){
     setWho(me&&me.principal); hideLogin();
     Object.assign(window._ui,(me&&me.ui)||{});
     $('#btn-refresh').style.display=(me&&me.can_refresh)?'':'none';
+    window._canBlock=!!(me&&me.can_terminate);
   }catch(e){ showLogin(); return; }
   await loadRouters();
   switchView(CURRENT_VIEW);
