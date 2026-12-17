@@ -476,7 +476,7 @@ class Shell:
             return None
         routers = {r["name"]: None for r in self.diag.routers()} or None
         fields = {name: None for name in ("ip", "login", "username", "client", "ip6",
-                                          "pd", "if", "mac", "band", "state", "all")}
+                                          "pd", "if", "mac", "band", "state", "group", "type", "all")}
         return NestedCompleter.from_nested_dict({
             "help": None, "status": None, "clear": None, "exit": None, "log": None,
             "history": None, "actions": None, "action": None, "router": None,

@@ -1,6 +1,6 @@
 # MPAGR - dokumentacja operacyjna
 
-**Wersja dokumentu:** 1.4 (2026-12-17)  
+**Wersja dokumentu:** 1.5 (2026-12-17)  
 **Dotyczy:** proces `main.py`, API HTTP, konsola web `/ui`, konsola SSH, konsola lokalna  
 **Repozytorium:** `https://git.system.multiplay.pl/di/mpagry`
 
@@ -394,6 +394,14 @@ mpagr> client timeline h3ctest@multiplay.pl --days 30
 3. Do czasu pierwszej próbki gNMI używana jest migawka SSH.
 4. Jeśli próbka gNMI wygaśnie (brak udanego odczytu), aplikacja wraca do odczytu SSH (`access_source: "auto"`).
 
+### Klienci IPoE
+
+Sesje IPoE (DHCP) to loginy `MAC@domena`, np. `0200:0000:0001@example-ipoe`. Z telemetrii gNMI przychodzą razem z PPPoE. Przy odczycie SSH po interfejsach MPAGR dodatkowo wykonuje `display access-user user-type dhcp brief` i czyta wskazane tam interfejsy, także inne niż Virtual-Ethernet. Odczyt IPoE po SSH można wyłączyć dla routera: `router.<NAZWA>.ipoe: false`.
+
+Domyślnie dla IPoE nie są wykonywane żadne automatyczne akcje (CoA, rozłączenie, także przy `orphan_policy=terminate`). `pppoe.ipoe_actions: true` włącza porównywanie ich z bazą jak sesji PPPoE. Rozłączenie ręczne działa dla obu typów.
+
+Konsola web oznacza te sesje znacznikiem „IPoE” i pozwala zawęzić listę przełącznikiem Wszystkie / PPPoE / IPoE. API: parametr `type` (`all`, `pppoe`, `ipoe`) w `/diag/sessions` i `/sessions`; metryka `mpagr_sessions_by_type`. Konsola shell: `pppoe show type ipoe`, `pppoe show group <nazwa>`.
+
 `access_source`: `auto` (opisany wyżej schemat), `telemetry` / `gnmi` (tylko telemetria, bez powrotu do SSH), `ssh` (tylko SSH). Domyślnie wartość `fetch_mode`, czyli `auto`.
 
 Czas próbki:
@@ -700,6 +708,7 @@ Pola `api.keys[]`: `id`, `key`, `sha256`, `description`, `team`, `role`, `scopes
 | `raw_exclude` | [User password, User account ID] | A | pola pomijane |
 | `reconnect_on` | pppoe_ip6, pppoe_ip6_dp, username | A | zmiana -> disconnect |
 | `sources` | isas, mms, wwnet, test, deny | A | źródła stanu oczekiwanego |
+| `ipoe_actions` | false | A | automatyczne CoA i rozłączenia także dla IPoE |
 | `missing_guard` | enabled, max_actions 25, max_ratio 0.3 | A | ochrona przed masowym disconnect |
 | `queues.max_per_loop` | 100 | A | limit akcji w cyklu |
 | `disconnect.method` | auto | A | auto, telnet, ssh, radius |
@@ -896,10 +905,10 @@ Auth: `X-API-Key` albo `Authorization: Bearer`, albo ciasteczko sesji (web).
 | GET | `/routers` | read | stan routerów |
 | GET | `/config/routers` | read | lista do wyboru |
 | GET | `/me` | read | principal i auth |
-| GET | `/sessions` | read | router, login, ip, include_raw, limit |
+| GET | `/sessions` | read | router, login, ip, include_raw, limit, type |
 | GET | `/sessions/{ip}` | read | jedna sesja |
 | GET | `/diag/stats` | read | statystyki |
-| GET | `/diag/sessions` | read | field, match, router, limit, page, sort, direction, include_raw |
+| GET | `/diag/sessions` | read | field, match, router, limit, page, sort, direction, include_raw, type |
 | GET | `/diag/client/{ident}` | read | days, include_raw, history |
 | GET | `/diag/history/{ident}` | read | radacct |
 | GET | `/diag/timeline/{ident}` | read | oś czasu |
@@ -1063,7 +1072,8 @@ Górny pasek pokazuje liczbę sesji, wiek ostatniego odczytu, liczbę zadań w k
 
 ### Widok Sesje
 
-- Wyszukiwanie po loginie, IP, kliencie, IPv6, PD, interfejsie, MAC, prędkości lub stanie; fraza ma co najmniej 2 znaki, puste pole oznacza wszystkie.
+- Przełącznik Wszystkie / PPPoE / IPoE zawęża listę.
+- Wyszukiwanie po loginie, IP, MAC, ID klienta, User-Group, interfejsie, IPv6, PD, prędkości lub stanie; fraza ma co najmniej 2 znaki, puste pole oznacza wszystkie.
 - Kliknięcie nagłówka kolumny sortuje, ponowne kliknięcie odwraca kierunek.
 - „rozłącz zaznaczone” dotyczy zaznaczonych wierszy na widocznej stronie.
 - Czerwony wiersz to klient w blokadzie. Znaczniki przy IPv6 opisują różnice między bazą a routerem.

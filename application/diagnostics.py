@@ -38,6 +38,9 @@ SHOW_FIELDS = {
     "router": "router",
     "band": "band",
     "state": "state",
+    "group": "user_group",
+    "user_group": "user_group",
+    "type": "access_type",
     "desc": "description",
 }
 
@@ -86,6 +89,16 @@ def _is_ip(value):
         return True
     except ValueError:
         return False
+
+
+def _bare_mac(text):
+    """Usuwa separatory, żeby 0200:0000:0001 i 0200-0000-0001 były tym samym."""
+    return re.sub(r"[:.\-]", "", text)
+
+
+def _access_type(session):
+    """Zwraca typ dostępu sesji; starsze wpisy cache bez typu to PPPoE."""
+    return "ipoe" if session.get("access_type") == "ipoe" else "pppoe"
 
 
 def _action_group(status):
@@ -614,6 +627,8 @@ class Diagnostics:
                 )
 
         needle = str(match or "").strip().lower()
+        if attr == "mac":
+            needle = _bare_mac(needle)
         router_resolved = self.router_name(router) or router
         router_needle = str(router_resolved or "").lower() or None
         found = []
@@ -634,6 +649,11 @@ class Diagnostics:
                 values.append(nested.get(attr))
             haystack = " ".join("" if value is None else str(value)
                                 for value in values).lower()
+            if attr == "mac":
+                haystack = _bare_mac(haystack)
+            elif attr == "access_type":
+                haystack = haystack or "pppoe"
+
             if not needle or needle in haystack:
                 found.append(session)
         return found
@@ -788,9 +808,13 @@ class Diagnostics:
         ]
 
         per_router = {}
+        ipoe_router = {}
         for client in clients:
             name = getattr(client, "router", None) or "?"
             per_router[name] = per_router.get(name, 0) + 1
+            if getattr(client, "access_type", None) == "ipoe":
+                ipoe_router[name] = ipoe_router.get(name, 0) + 1
+        ipoe_total = sum(ipoe_router.values())
 
         router_rows = []
         total = 0
@@ -905,6 +929,8 @@ class Diagnostics:
         dashboard = {
             "computed_at": _iso(time.time()),
             "sessions": len(clients),
+            "pppoe": len(clients) - ipoe_total,
+            "ipoe": ipoe_total,
             "blocked": len(blocked),
             "ipv6_nd": with_nd,
             "ipv6_pd": with_pd,
@@ -916,7 +942,7 @@ class Diagnostics:
             "version": self._version(),
             "routers": [
                 {"name": row[0], "up": row[2] == "UP", "sessions": row[3],
-                 "error": row[5]}
+                 "ipoe": ipoe_router.get(row[0], 0), "error": row[5]}
                 for row in router_rows
             ],
             "bands": sorted(
@@ -929,6 +955,7 @@ class Diagnostics:
             "dashboard": dashboard,
             "kv": [_kv("Podsumowanie", [
                 ("sesje w cache", len(clients)),
+                ("PPPoE / IPoE", "%s / %s" % (len(clients) - ipoe_total, ipoe_total)),
                 ("wiek cache [s]", self._cache_age()),
                 (
                     "per router",
@@ -1084,10 +1111,20 @@ class Diagnostics:
         return [session for _, session in keyed] + empty
 
     def show(self, field="login", match="", router=None, limit=200,
-             sort="uptime", direction="desc", include_raw=True, page=1):
+             sort="uptime", direction="desc", include_raw=True, page=1,
+             access_type="all"):
         """Buduje listę sesji spełniających kryterium."""
         router_resolved = self.router_name(router)
         sessions = self._match(field, match, router_resolved or router)
+
+        wanted = str(access_type or "all").strip().lower()
+        if wanted not in ("all", "pppoe", "ipoe"):
+            raise ValueError("nieznany typ %r (dozwolone: all, pppoe, ipoe)" % access_type)
+        types = {"pppoe": 0, "ipoe": 0}
+        for session in sessions:
+            types[_access_type(session)] += 1
+        if wanted != "all":
+            sessions = [s for s in sessions if _access_type(s) == wanted]
 
         allowed_sort = {
             "uptime", "login", "ip", "pppoe_ip", "pppoe_ip6", "pppoe_ip6_dp",
@@ -1137,6 +1174,8 @@ class Diagnostics:
             "page": page,
             "pages": pages,
             "offset": offset,
+            "type": wanted,
+            "types": types,
             "sort": sort,
             "direction": direction,
             "kv": [],
@@ -1322,6 +1361,7 @@ class Diagnostics:
                       if row.get("active")), None)
         return {
             "login": client.username,
+            "access_type": getattr(client, "access_type", None) or "pppoe",
             "ip": client.pppoe_ip,
             "mac": getattr(client, "mac", None),
             "client_id": getattr(client, "client_id", None),
@@ -1426,6 +1466,8 @@ class Diagnostics:
 
             result["kv"].append(_kv("Sesja: %s" % client.username, [
                 ("login", client.username),
+                ("typ dostępu", "IPoE" if getattr(client, "access_type", None) == "ipoe"
+                 else "PPPoE"),
                 ("User-Group", getattr(client, "user_group", None) or "-"),
                 ("client_id", getattr(client, "client_id", None)),
                 ("ip (framed)", client.pppoe_ip),

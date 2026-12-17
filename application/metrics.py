@@ -172,6 +172,13 @@ def collect(ctx, config=None):
         routers = []
     add(prefix + "_router_up", routers)
 
+    by_type = {"pppoe": 0, "ipoe": 0}
+    for client in sessions.values():
+        if isinstance(client, dict):
+            by_type["ipoe" if client.get("access_type") == "ipoe" else "pppoe"] += 1
+    add(prefix + "_sessions_by_type",
+        [([("type", name)], count) for name, count in by_type.items()])
+
     if not per_login:
         return out
 

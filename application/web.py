@@ -16,6 +16,12 @@ tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
 .mark.warn{border-color:#d29922;color:#d29922}
 .mark.info{border-color:#58a6ff;color:#58a6ff;font-weight:400}
 .mark.none{border-color:#30363d;color:#8b949e;font-weight:400}
+.mark.ipoe{border-color:#2dd4bf;color:#2dd4bf}
+.seg{display:inline-flex;border:1px solid var(--bd);border-radius:999px;overflow:hidden}
+.seg button{background:var(--panel);border:0;border-right:1px solid var(--bd);color:var(--dim);padding:5px 14px;font:inherit;cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button.sel{background:#1f6feb;color:#fff;font-weight:600}
+.seg button b{font-weight:400;opacity:.75;margin-left:4px;font-size:11px}
 .alert{padding:8px 12px;margin:8px 0;border-radius:6px;border:1px solid;font-weight:600}
 .alert.bad{background:#3a1416;border-color:#f85149;color:#ffa198}
 .alert.warn{border-color:#d29922;color:#d29922}
@@ -222,6 +228,7 @@ th.sort.on{color:var(--acc)}th.sort.on i{opacity:1}
 .chead{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border:1px solid var(--bd);border-left:4px solid var(--ok);border-radius:8px;background:#0b0e13;padding:12px 16px;margin:10px 0}
 .chead.blocked{border-left-color:var(--err);background:#1d0f11}
 .chead.offline{border-left-color:var(--dim)}
+.chead .why{flex-basis:100%;color:#ffa198;font-size:12px}
 .chead .login{font-size:18px;font-weight:700;overflow-wrap:anywhere}
 .chead .meta{color:var(--dim);font-size:12px}.chead .meta b{color:var(--fg);font-weight:600}
 .ccards{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;margin:10px 0}
@@ -562,6 +569,11 @@ function bandHtml(band,blocked){
   return `<span class="band${blocked?' blk':''}" title="${esc(band)} kbit/s (down/up)">`+
     `<span class="dl">↓${fmtKbps(p[0])}</span><span class="ul">↑${fmtKbps(p[1])}</span></span>`;
 }
+function fmtAge(seconds){
+  if(seconds===null||seconds===undefined) return '-';
+  const s=Math.round(seconds);
+  return (s<120?s+' s':Math.floor(s/60)+' min '+(s%60)+' s')+' temu';
+}
 function shortIface(name){
   return String(name??'').replace(/virtual-?ethernet\s*/i,'VE');
 }
@@ -603,6 +615,7 @@ function statsSummary(d){
     `<div class="v">${esc(v)}</div><div class="s">${esc(sub||'')}</div></div>`;
   let html='<div class="kpis">'+
     tile('Aktywne sesje',n,`routery dostępne: ${(x.routers||[]).filter(r=>r.up).length} z ${(x.routers||[]).length}`)+
+    tile('IPoE',x.ipoe||0,`PPPoE: ${x.pppoe||0}`)+
     tile('W blokadzie',x.blocked||0,pct(x.blocked||0),x.blocked?'bad':'')+
     tile('IPv6 ND',x.ipv6_nd||0,pct(x.ipv6_nd||0))+
     tile('IPv6 PD',x.ipv6_pd||0,pct(x.ipv6_pd||0))+
@@ -611,9 +624,9 @@ function statsSummary(d){
     tile('Wysłane',x.tx||'-','łącznie w aktywnych sesjach')+'</div>';
   html+='<div class="chips">'+(x.routers||[]).map(r=>
     `<span class="chip ${r.up?'up':'down'}" title="${esc(r.error||'')}">${r.up?'●':'✕'} `+
-    `${esc(r.name)} · ${r.sessions}</span>`).join('')+'</div>';
+    `${esc(r.name)} · ${r.sessions}${r.ipoe?` (IPoE ${r.ipoe})`:''}</span>`).join('')+'</div>';
   html+='<div class="chips dim">'+
-    `<span>ostatni odczyt ${x.cache_age===null?'-':x.cache_age+' s temu'}</span>·`+
+    `<span>ostatni odczyt ${fmtAge(x.cache_age)}</span>·`+
     `<span>przeliczono o ${esc(String(x.computed_at||'').slice(11))}</span>·`+
     `<span>zadania w kolejce: ${esc(x.jobs)}</span>·<span title="pppoe.orphan_policy">sesje spoza bazy: ${x.orphan_policy==='terminate'?'rozłączane':'tylko raport'}</span>·`+
     `<span>wersja ${esc(x.version)}</span>`+
@@ -959,11 +972,16 @@ const views={
    sessions: async el=>{
     el.innerHTML=`
       <form id="fsess">
-        <select id="f">
-          <option>login</option><option>ip</option>
-          <option>client</option><option>ip6</option>
-          <option>pd</option><option>if</option>
-          <option>mac</option><option>band</option><option>state</option>
+        <span class="seg" id="atype">
+          <button type="button" class="sel" data-type="all">Wszystkie<b></b></button>
+          <button type="button" data-type="pppoe">PPPoE<b></b></button>
+          <button type="button" data-type="ipoe">IPoE<b></b></button>
+        </span>
+
+        <select id="f" title="pole, w którym szukać">
+          ${options([['login','Login'],['ip','Adres IP'],['mac','Adres MAC'],['client','ID klienta'],
+            ['group','User-Group'],['if','Interfejs'],['ip6','Prefiks IPv6 /64'],['pd','Delegacja IPv6 (PD)'],
+            ['band','Prędkość (kbit/s)'],['state','Stan sesji']],'login')}
         </select>
 
         <input id="m" placeholder="fraza (puste = wszystkie)" size="24">
@@ -994,7 +1012,11 @@ const views={
       if(node) node[event]=handler;
     };
 
-    window._sess={page:1,sort:window._ui.sessions_sort,direction:window._ui.sessions_direction};
+    window._sess={page:1,sort:window._ui.sessions_sort,direction:window._ui.sessions_direction,type:'all'};
+    el.querySelectorAll('#atype button').forEach(b=>b.onclick=()=>{
+      el.querySelectorAll('#atype button').forEach(x=>x.classList.toggle('sel',x===b));
+      window._sess.type=b.dataset.type; window._sess.page=1; runShow(null);
+    });
     bind('#fsess','onsubmit',ev=>{window._sess.page=1;return runShow(ev);});
     bind('#n','onchange',()=>{window._sess.page=1;runShow(null);});
 
@@ -1082,8 +1104,8 @@ const views={
   },
 
   terminate: async el=>{
-    el.innerHTML=`<form id="fterm"><select id="f"><option>login</option><option>username</option>
-      <option>ip</option><option>client</option><option>mac</option></select>
+    el.innerHTML=`<form id="fterm"><select id="f">${options([['login','Login (zawiera)'],['username','Login (dokładnie)'],
+      ['ip','Adres IP'],['client','ID klienta'],['mac','Adres MAC']],'login')}</select>
       <input id="m" placeholder="fraza" size="30" required>${routerOptions()}
         <select id="mth">
           <option value="auto">metoda wg routera</option>
@@ -1160,6 +1182,7 @@ async function runShow(ev){
     sort:window._sess.sort,
     direction:window._sess.direction,
     page:window._sess.page,
+    type:window._sess.type,
     include_raw:'false'
   };
 
@@ -1179,6 +1202,10 @@ async function runShow(ev){
     const d=await api('/diag/sessions?'+q.toString());
     if(seq!==window._sessSeq) return false;   /* jest nowsze zapytanie */
     window._sess.page=d.page||1;
+    if(d.types) document.querySelectorAll('#atype button').forEach(b=>{
+      const t=b.dataset.type;
+      b.querySelector('b').textContent=t==='all'?d.types.pppoe+d.types.ipoe:d.types[t];
+    });
     const checked=new Set(selectedLogins());
     const rows=d.rows||[];
     const returned=d.returned===undefined?rows.length:d.returned;
@@ -1215,7 +1242,7 @@ async function runShow(ev){
         SESS_COLS.map(c=>{
           let extra='';
           if(c[0]==='username')
-            extra=markBadges(r.marks,'blocked');
+            extra=(r.access_type==='ipoe'?'<span class="mark ipoe">IPoE</span>':'')+markBadges(r.marks,'blocked');
           else if(c[0]==='pppoe_ip6')
             extra=markBadges(r.marks,'ipv6_none_ndra')+markBadges(r.marks,'ipv6_unused_ndra')+markBadges(r.marks,'ipv6_mismatch_ndra');
           else if(c[0]==='pppoe_ip6_dp')
@@ -1408,15 +1435,18 @@ function limitHtml(t){
 }
 
 function clientCardHtml(c){
-  const chips=(c.blocked?`<span class="mark bad" title="${esc(c.blocked.title)}">${esc(c.blocked.label)}</span>`:'')+
-    (c.ipv6||[]).filter(p=>p.mark).map(p=>`<span class="mark ${esc(p.mark.level)}" title="${esc(p.mark.title)}">${esc(p.mark.label)}</span>`).join('');
-  let head=`<div class="chead${c.blocked?' blocked':''}"><span class="chip ${c.blocked?'bad':'up'}">${c.blocked?'● w blokadzie':'● online'}</span>`+
-    `<span class="login">${esc(c.login)}</span><span class="meta">IP <b>${text(c.ip)}</b></span>`+
+  const chips=(c.ipv6||[]).filter(p=>p.mark).map(p=>`<span class="mark ${esc(p.mark.level)}" title="${esc(p.mark.title)}">${esc(p.mark.label)}</span>`).join('');
+  const type=c.access_type==='ipoe'?'IPoE':'PPPoE';
+  const head=`<div class="chead${c.blocked?' blocked':''}">`+
+    `<span class="chip ${c.blocked?'bad':'up'}">${c.blocked?'● blokada':'● online'}</span>`+
+    `<span class="login">${esc(c.login)}</span><span class="mark ${type==='IPoE'?'ipoe':'none'}">${type}</span>`+
+    `<span class="meta">IP <b>${text(c.ip)}</b></span>`+
     `<span class="meta">czas sesji <b>${text(c.uptime)}</b></span>`+
-    `<span class="meta">router <b>${text(c.router)}</b></span>${chips}</div>`;
-  if(c.blocked) head+=`<div class="alert bad">${esc(c.blocked.label)} — ${esc(c.blocked.title)}</div>`;
+    `<span class="meta">router <b>${text(c.router)}</b></span>${chips}`+
+    (c.blocked?`<div class="why">Powód: ${esc(c.blocked.title)}</div>`:'')+'</div>';
 
   const session=card('Sesja',fields([
+    ['typ dostępu',type],
     ['połączony od',text(c.connected_at)],
     ['interfejs',c.interface?`<span title="${esc(c.interface)}">${esc(shortIface(c.interface))}</span>`:text('')],
     ['User-Group',text(c.user_group)],
@@ -1824,14 +1854,14 @@ async function refreshStatus(){
   try{
     const s=await api('/ui/status');
     $('#hdr-status').innerHTML=
-      `sesje <b>${s.sessions}</b> · odczyt <b>${s.cache_age===null?'-':s.cache_age+' s temu'}</b>`+
+      `sesje <b>${s.sessions}</b> · odczyt <b>${fmtAge(s.cache_age)}</b>`+
       ` · zadania <b>${s.jobs}</b>`+
       (s.blocked?' · <span class="err">akcje zablokowane</span>':'')+
       (s.ppp?` · <span class="dim">ostatnie porównanie:</span>${cycleHtml(s.ppp)}`:'');
   }catch(e){
     try{
       const d=await api('/sessions?limit=1');
-      $('#hdr-status').innerHTML=`sesje <b>${d.count}</b> · odczyt <b>${d.age===null?'-':d.age+' s temu'}</b>`;
+      $('#hdr-status').innerHTML=`sesje <b>${d.count}</b> · odczyt <b>${fmtAge(d.age)}</b>`;
     }catch(e2){ $('#hdr-status').textContent=''; }
   }
 }

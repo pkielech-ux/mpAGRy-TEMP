@@ -268,7 +268,8 @@ def create_app(app_ctx) -> FastAPI:
     @api.get("/sessions", dependencies=[read])
     def sessions(router: Optional[str] = None, login: Optional[str] = None,
                  ip: Optional[str] = None, include_raw: bool = False,
-                 limit: int = Query(100, le=5000)):
+                 limit: int = Query(100, le=5000),
+                 access_type: Optional[str] = Query(None, alias="type")):
         """Zwraca sesje z pamięci podręcznej, opcjonalnie dla adresu IP, loginu lub routera."""
         if ip:
             session = cache.get(ip)
@@ -281,6 +282,9 @@ def create_app(app_ctx) -> FastAPI:
         items = list((cache.all() if include_raw else cache.snapshot()).values())
         if router:
             items = [s for s in items if str(s.get("router")) == router]
+        if access_type in ("pppoe", "ipoe"):
+            items = [s for s in items
+                     if ("ipoe" if s.get("access_type") == "ipoe" else "pppoe") == access_type]
         items.sort(key=lambda s: s.get("pppoe_ip") or "")
         if not include_raw:
             items = [{**s, "raw": {}} for s in items]
@@ -336,6 +340,7 @@ def create_app(app_ctx) -> FastAPI:
         direction: str = "desc",
         include_raw: bool = True,
         page: int = Query(1, ge=1),
+        access_type: str = Query("all", alias="type"),
     ):
         """Wyszukuje sesje według pola i frazy."""
         if 0 < len(match.strip()) < 2:
@@ -353,6 +358,7 @@ def create_app(app_ctx) -> FastAPI:
                 direction=direction,
                 include_raw=include_raw,
                 page=page,
+                access_type=access_type,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))

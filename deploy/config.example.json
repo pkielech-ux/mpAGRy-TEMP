@@ -221,6 +221,7 @@
     "missing_guard": { "enabled": true, "max_actions": 25, "max_ratio": 0.3 },
     "change_guard": { "enabled": true, "max_disconnects": 50, "max_coa": 300 },
     "ipv6_strict_sources": ["isas", "mms"],
+    "ipoe_actions": false,
     "queues": { "max_per_loop": 100 },
     "disconnect": { "method": "auto", "pause_ms": 100 },
     "history": { "enabled": true, "max_samples": 30000 },

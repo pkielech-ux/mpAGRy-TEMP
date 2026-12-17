@@ -76,6 +76,7 @@ class Diff:
         self.blocked_reason: str | None = None
         self.held: list[Action] = []
         self.orphan_policy = "report"
+        self.ipoe_skipped = 0
         self._action_keys = set()
 
     def add(self, action: Action):
@@ -108,6 +109,7 @@ class Diff:
         return {
             "ts": time.time(),
             "orphan_policy": self.orphan_policy,
+            "ipoe_skipped": self.ipoe_skipped,
             "actions": [a.to_dict() for a in self.actions],
             "changed": self.changed[:200],
             "ignored": self.ignored[:200],
@@ -159,6 +161,9 @@ class Comparator:
         ).lower()
         if self.orphan_policy not in ("report", "terminate", "ignore"):
             self.orphan_policy = "report"
+
+        # IPoE: bez automatycznych CoA i rozłączeń, dopóki nie zostanie włączone.
+        self.ipoe_actions = bool(cfg.get("ipoe_actions", False))
 
         self.min_uptime = int(cfg.get("min_uptime", 300))
         self.coa_min_uptime = int(cfg.get("coa_min_uptime", 0))
@@ -334,6 +339,14 @@ class Comparator:
 
         actual = self._canonical(actual)
         desired = self._canonical(desired)
+
+        if not self.ipoe_actions:
+            ipoe = [ip for ip, client in actual.items()
+                    if getattr(client, "access_type", None) == "ipoe"]
+            for ip in ipoe:
+                del actual[ip]
+                desired.pop(ip, None)
+            diff.ipoe_skipped = len(ipoe)
 
         common = set(actual) & set(desired)
         actual_left = set(actual) - set(desired)

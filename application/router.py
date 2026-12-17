@@ -18,7 +18,8 @@ import socket
 import threading
 import time
 
-from .huawei_access import parse_interface_brief_up
+from .huawei_access import (normalize_interface, parse_brief_users,
+                            parse_interface_brief_up)
 from .netnorm import AccessUsers
 
 import paramiko
@@ -396,6 +397,7 @@ class Router:
         self.cid_log_every = 500
         self.cid_source = "pppoe"
         self.cid_filter_type = "pppoe"
+        self.ipoe = True
 
     @classmethod
     def from_config(cls, name, cfg, logger=None, raw_exclude=(),
@@ -454,6 +456,7 @@ class Router:
         router.cid_filter_type = str(
             cfg.get("cid_filter_type", "pppoe") or ""
         ).lower()
+        router.ipoe = bool(cfg.get("ipoe", True))
         router.telemetry_store = telemetry_store
         return router
 
@@ -479,6 +482,7 @@ class Router:
         worker.cid_log_every = self.cid_log_every
         worker.cid_source = self.cid_source
         worker.cid_filter_type = self.cid_filter_type
+        worker.ipoe = self.ipoe
         return worker
 
     def connect(self):
@@ -704,7 +708,7 @@ class Router:
             expected = normalize_access_type(self.cid_filter_type)
             actual = normalize_access_type(params.get("User access type"))
 
-            if expected and actual != expected:
+            if expected and actual != expected and not (self.ipoe and actual == "ipoe"):
                 return
 
         if name in target:
@@ -837,12 +841,33 @@ class Router:
             )
             return self._fetch_cids_chunked()
 
+        wanted = list(dict.fromkeys(ifaces))
+        if self.ipoe:
+            wanted += self._ipoe_interfaces(skip=wanted)
         commands = [
             "display access-user interface %s verbose nop" % iface
-            for iface in dict.fromkeys(ifaces)
+            for iface in wanted
         ]
         return self._run_queue_workers(commands, total_label="IFACE")
 
+
+    def _ipoe_interfaces(self, skip=()):
+        """Zwraca interfejsy z sesjami IPoE; nie muszą to być Virtual-Ethernet."""
+        try:
+            raw = self.send_command(
+                "display access-user user-type dhcp brief",
+                timeout=getattr(self, "brief_timeout", self.command_timeout))
+        except Exception as exc:
+            self.logger.display("e3", "lista IPoE: %s" % exc, self.name)
+            return []
+        known = {normalize_interface(name).lower() for name in skip}
+        found = {}
+        for record in parse_brief_users(raw):
+            name = normalize_interface(record.get("iface"))
+            if name and name.lower() not in known:
+                found[name.lower()] = name
+        self.logger.display("2v", "IPoE: %d interfejsów" % len(found), self.name)
+        return sorted(found.values())
 
     def display_access_users(self, username=None):
         """Zwraca sesje routera z gNMI lub SSH, zależnie od access_source."""
@@ -965,9 +990,6 @@ class Router:
 
             tmp = client_cls()
             tmp.access_type = access_type
-
-
-            tmp = client_cls()
             tmp.iface = str(
                 params.get("User access interface") or ""
             ).lower()
