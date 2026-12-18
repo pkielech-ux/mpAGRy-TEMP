@@ -1492,6 +1492,72 @@ class Diagnostics:
             "customer": customer,
         }
 
+    def cache_age(self):
+        """Wiek danych sesji w sekundach (od ostatniego odczytu z routerów) albo None."""
+        try:
+            return self.ctx.cache.age()
+        except Exception:
+            return None
+
+    @staticmethod
+    def _connected_at(client, uptime):
+        """Czas rozpoczęcia sesji: z routera, a bez niego wyliczony z czasu trwania."""
+        connected_at = None
+        method = getattr(client, "connected_at", None)
+        if callable(method):
+            try:
+                connected_at = method()
+            except Exception:
+                pass
+        if not connected_at and uptime is not None:
+            connected_at = _iso(time.time() - uptime)
+        return connected_at
+
+    @staticmethod
+    def _nat_active(client):
+        """Aktywne przydzielenie NAT444 (z sesji albo z wcześniej odczytanych wierszy)."""
+        method = getattr(client, "nat_active", None)
+        if callable(method):
+            try:
+                found = method()
+                if found:
+                    return found
+            except Exception:
+                pass
+        for row in getattr(client, "nat444", None) or []:
+            if row.get("active"):
+                return "%s:%s-%s" % (row.get("public_ip"), row.get("port_start"),
+                                     row.get("port_end"))
+        return None
+
+    def _card_for(self, client, marks, uptime, connected_at, nat_active, customer):
+        """Karta klienta: ta sama w pełnej diagnostyce i w szybkim odczycie."""
+        card = self._client_card(
+            client, marks,
+            uptime=None if uptime is None else _human_duration(uptime),
+            connected_at=connected_at, nat_active=nat_active, customer=customer)
+        card["interface_descr"] = self._descriptions(client.router).get(
+            str(_parent_interface(client)).lower(), "")
+        return card
+
+    def quick(self, ident):
+        """Skrót diagnostyczny klienta tylko z pamięci MPAGR: bez bazy abonentów, RADIUS i routerów.
+
+        Zwraca te same karty co client(), bez danych abonenta, oraz wiek danych sesji.
+        """
+        ident = self.resolve_ident(ident)
+        result = {"ident": str(ident), "found": False, "cards": [],
+                  "cache_age": self.cache_age()}
+        for session in self._match_ident(ident)[:5]:
+            client = self._to_client(self._full_session(session))
+            uptime = _hms_to_seconds(getattr(client, "uptime", None))
+            card = self._card_for(client, self._marks(client), uptime,
+                                  self._connected_at(client, uptime),
+                                  self._nat_active(client), None)
+            result["cards"].append(card)
+        result["found"] = bool(result["cards"])
+        return result
+
     def client(self, ident, days=None, include_raw=False, history=None):
         """Buduje pełną diagnostykę abonenta."""
         ident = self.resolve_ident(ident)
@@ -1505,6 +1571,7 @@ class Diagnostics:
             "kv": [],
             "tables": [],
             "notes": [],
+            "cache_age": self.cache_age(),
         }
 
         sessions = self._match_ident(ident)
@@ -1539,15 +1606,7 @@ class Diagnostics:
             if self.last_radacct_error:
                 result["notes"].append("radacct: %s" % self.last_radacct_error)
 
-            connected_at = None
-            method = getattr(client, "connected_at", None)
-            if callable(method):
-                try:
-                    connected_at = method()
-                except Exception:
-                    pass
-            if not connected_at and uptime is not None:
-                connected_at = _iso(time.time() - uptime)
+            connected_at = self._connected_at(client, uptime)
 
             down, up = _band_pair(client)
             marks = self._marks(client)
@@ -1586,20 +1645,7 @@ class Diagnostics:
                 ("połączony od", connected_at or "-"),
             ]))
 
-            nat_active = None
-            method = getattr(client, "nat_active", None)
-            if callable(method):
-                try:
-                    nat_active = method()
-                except Exception:
-                    pass
-            if not nat_active:
-                active = [row for row in client.nat444 if row.get("active")]
-                if active:
-                    row = active[0]
-                    nat_active = "%s:%s-%s" % (
-                        row.get("public_ip"), row.get("port_start"), row.get("port_end")
-                    )
+            nat_active = self._nat_active(client)
 
             result["kv"].append(_kv("Adresy", [
                 ("IPv4", client.pppoe_ip),
@@ -1688,14 +1734,9 @@ class Diagnostics:
             if customer:
                 result["kv"].append(self._customer_block(customer))
 
-            result.setdefault("cards", []).append(self._client_card(
-                client, marks,
-                uptime=None if uptime is None else _human_duration(uptime),
-                connected_at=connected_at, nat_active=nat_active,
-                customer=self._customer_block(customer)["items"] if customer else None,
-            ))
-            result["cards"][-1]["interface_descr"] = self._descriptions(client.router).get(
-                str(_parent_interface(client)).lower(), "")
+            result.setdefault("cards", []).append(self._card_for(
+                client, marks, uptime, connected_at, nat_active,
+                self._customer_block(customer)["items"] if customer else None))
 
             if hist:
                 result["tables"].append(

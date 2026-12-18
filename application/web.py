@@ -60,6 +60,8 @@ tr.blocked td,tr.blocked:hover td{background:#3a1416;color:#ffa198}
 .alert.info{border-color:#58a6ff;color:#58a6ff}
 .blocked-login{color:#ff7b72;font-weight:700}
 /* przyciski niedostępne dla roli zalogowanego konta */
+.fresh{color:var(--dim);font-size:12px;margin:2px 0 10px}
+.fresh.old{color:#d29922}
 body.no-term [data-act="term"],body.no-term #nav button[data-t="terminate"],
 body.no-logs #nav button[data-t="logs"],body:not(.is-admin) #nav button[data-t="access"]{display:none}
 .tname .mark{margin-left:0;align-self:flex-start;width:fit-content}
@@ -439,8 +441,8 @@ function fmtSpan(seconds){
   const s=Math.round(seconds), d=Math.floor(s/86400), p=n=>String(n).padStart(2,'0');
   return (d?d+'d ':'')+p(Math.floor(s%86400/3600))+':'+p(Math.floor(s%3600/60))+':'+p(s%60);
 }
-/* w podglądzie /logowania login jest zwykłym tekstem, bez przejścia do karty klienta */
-const loginLink=l=>l?(window._viewOnly?esc(l):`<a href="#" data-lgc="${esc(l)}">${esc(l)}</a>`):'<span class="dim">(pusty login)</span>';
+/* login prowadzi do diagnostyki klienta (w głównym panelu i w podglądzie /logowania) */
+const loginLink=l=>l?`<a href="#" data-lgc="${esc(l)}">${esc(l)}</a>`:'<span class="dim">(pusty login)</span>';
 function bindLogins(box){
   box.querySelectorAll('[data-lgc]').forEach(a=>a.onclick=ev=>{
     ev.preventDefault(); ev.stopPropagation();
@@ -759,6 +761,14 @@ function fmtAge(seconds){
   if(seconds===null||seconds===undefined) return '-';
   const s=Math.round(seconds);
   return (s<120?s+' s':Math.floor(s/60)+' min '+(s%60)+' s')+' temu';
+}
+/* Informacja o wieku danych: sesje pochodzą z pamięci MPAGR, a nie z odczytu na żywo. */
+function freshHtml(age){
+  if(age===null||age===undefined) return '';
+  const old=age>300;
+  return `<div class="fresh${old?' old':''}" title="Dane sesji są odświeżane z routerów cyklicznie">`+
+    `Dane z pamięci MPAGR, odczytane z routerów ${fmtAge(age)}. To nie jest odczyt na żywo.`+
+    (old?' <b>Dane mogą być nieaktualne.</b>':'')+'</div>';
 }
 function shortIface(name){
   return String(name??'').replace(/virtual-?ethernet\s*/i,'VE');
@@ -1795,6 +1805,7 @@ function clientCardHtml(c){
 /* Sesje jako karty; dla klienta offline te same ramki z bloków klucz-wartość. */
 function drawClient(data,el){
   const cards=data.cards||[];
+  el.insertAdjacentHTML('beforeend',freshHtml(data.cache_age));
   if(cards.length){
     cards.forEach(c=>el.insertAdjacentHTML('beforeend',clientCardHtml(c)));
   }else{
@@ -2271,8 +2282,8 @@ def create_web_router(ctx) -> APIRouter:
 
     @router.get("/ui", response_class=HTMLResponse, include_in_schema=False)
     def ui():
-        """Zwraca stronę konsoli web."""
-        return PAGE
+        """Zwraca stronę konsoli web (bez cache przeglądarki, żeby po aktualizacji był nowy kod)."""
+        return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})
 
     @router.get("/", include_in_schema=False)
     def root():

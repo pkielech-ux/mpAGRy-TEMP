@@ -1,7 +1,8 @@
 """Podstrona /logowania: podgląd logowań bez dostępu do reszty MPAGR.
 
 Ma własne logowanie (LDAP), własne sesje i ciasteczko oraz osobny dziennik dostępów.
-Udostępnia wyłącznie odczyt listy logowań i zestawień z bazy RADIUS.
+Udostępnia wyłącznie odczyt listy logowań, zestawień z bazy RADIUS i szybkiej diagnostyki
+klienta z pamięci MPAGR (bez danych abonenta i bez akcji).
 """
 from __future__ import annotations
 
@@ -199,18 +200,25 @@ def page():
     style = _between("<style>", "</style>") + "</style>"
     helpers = "".join(_between(start, "\n") + "\n" for start in
                       ("const $=", "const esc=", "const loader="))
+    # Karta klienta i jej pomocnicze funkcje pochodzą z głównego panelu, więc zmiana w jednym
+    # miejscu zmienia oba widoki.
+    card = (_between("function fmtBytes", "function shortLogin")
+            + _between("/* Prędkości w kbit/s", "\nfunction chartBands")
+            + _between("const card=(title,body)", "/* Sesje jako karty"))
     return (_SHELL.replace("/*STYLE*/", style)
-            .replace("/*HELPERS*/", helpers
+            .replace("/*HELPERS*/", helpers + card
                      + _between("function options(", "function routerOptions")
                      + _between("function fmtSpan", "/* Ręczne blokady PPPoE"))
-            .replace("/*VIEW*/", _between("  logins: async el=>{", "  nat444: async el=>{")))
+            .replace("/*VIEW*/", _between("  logins: async el=>{", "  access: async el=>{")))
 
 
 _SHELL = r"""<!doctype html>
 <html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MPAGR - logowania</title>
+<title>MPAGR - podgląd logowań</title>
 /*STYLE*/</head><body>
-<header><b>MPAGR</b><span>Logowania PPPoE</span>
+<header><b>MPAGR</b>
+  <nav id="nav"><button data-t="logins" class="on">Logowania</button>
+    <button data-t="client">Diagnostyka</button></nav>
   <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
     <span class="status" id="who"></span><button class="ghost" id="logout">wyloguj</button></span>
 </header>
@@ -226,9 +234,41 @@ _SHELL = r"""<!doctype html>
 window._viewOnly=true;
 let CURRENT_VIEW='logins';
 /*HELPERS*/
+/* Szybka diagnostyka klienta: te same karty co w głównym panelu, bez akcji i bez danych abonenta. */
+async function runQuick(ev){
+  if(ev&&ev.preventDefault) ev.preventDefault();
+  const ident=$('#id').value.trim(), out=$('#out');
+  if(!ident) return false;
+  out.innerHTML=loader('ładowanie…');
+  try{
+    const d=await api('/client/'+encodeURIComponent(ident));
+    const login=(d.cards[0]&&d.cards[0].login)||d.ident;
+    out.innerHTML=freshHtml(d.cache_age);
+    if(!d.found) out.insertAdjacentHTML('beforeend','<div class="chead offline"><span class="chip warn">● offline</span>'+
+      `<span class="login">${esc(d.ident)}</span><span class="meta">brak aktywnej sesji w pamięci MPAGR</span></div>`);
+    d.cards.forEach(c=>out.insertAdjacentHTML('beforeend',clientCardHtml(c)));
+    out.insertAdjacentHTML('beforeend','<div class="acts"><button type="button" class="ghost" id="tologins">Logowania tego klienta</button></div>');
+    $('#tologins').onclick=()=>{
+      window._lg=Object.assign(window._lg||{},{tab:'events',status:'all',q:login});
+      switchView('logins');
+    };
+  }catch(e){ out.innerHTML=`<pre class="err">${esc(e.message)}</pre>`; }
+  return false;
+}
 const views={
-/*VIEW*/};
-const switchView=()=>views.logins($('#view'));
+/*VIEW*/  client: async el=>{
+    el.innerHTML=`<form id="fcli"><input id="id" placeholder="IP, login lub MAC" size="34" maxlength="100" required>
+      <button class="go">pokaż</button></form><div id="out"></div>`;
+    $('#fcli').onsubmit=runQuick;
+  }};
+function switchView(name){
+  CURRENT_VIEW=name||'logins';
+  clearInterval(window._lgTimer);
+  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.t===CURRENT_VIEW));
+  const el=$('#view'); el.innerHTML='';
+  Promise.resolve().then(()=>views[CURRENT_VIEW](el)).catch(err=>{ el.innerHTML=`<pre class="err">${esc(err.message)}</pre>`; });
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>switchView(b.dataset.t));
 function showLogin(){
   clearInterval(window._lgTimer); window._lg=null; $('#view').innerHTML=''; $('#who').textContent='';
   $('#login').style.display='flex';
@@ -262,7 +302,7 @@ boot();
 """
 
 
-def create_viewer_router(config, logger, reports, secure=False, directory=None):
+def create_viewer_router(config, logger, reports, secure=False, directory=None, diag=None):
     """Buduje router podglądu; przy viewer.enabled=false jest pusty."""
     router = APIRouter()
     cfg = config.get("viewer", {}) or {}
@@ -346,6 +386,28 @@ def create_viewer_router(config, logger, reports, secure=False, directory=None):
         user = signed_in(request)
         result = read("events", limit=limit, status=status, q=q, every=every)
         note(request, user, "lista stan=%s szukane=%r wpisów=%d" % (status, q, len(result["rows"])))
+        return result
+
+    @router.get(BASE + "/client/{ident}", include_in_schema=False)
+    def view_client(ident: str, request: Request):
+        """Skrót diagnostyczny z pamięci MPAGR; bez danych abonenta i bez akcji."""
+        user = signed_in(request)
+        ident = ident.strip()
+        if not ident or len(ident) > 100:
+            raise HTTPException(status_code=422, detail="podaj IP, login lub MAC (do 100 znaków)")
+        if diag is None:
+            raise HTTPException(status_code=503, detail="diagnostyka jest niedostępna")
+        try:
+            result = diag.quick(ident)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        except Exception as exc:
+            logger.display("err", "diagnostyka: %s" % exc, "VIEW")
+            raise HTTPException(status_code=503, detail="diagnostyka jest niedostępna")
+        for card in result["cards"]:
+            card["customer"] = None
+            card["client_id"] = None
+        note(request, user, "diagnostyka szukane=%r znaleziono=%d" % (ident, len(result["cards"])))
         return result
 
     @router.get(BASE + "/radius/top", include_in_schema=False)

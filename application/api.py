@@ -1019,7 +1019,7 @@ def create_app(app_ctx) -> FastAPI:
 
     api.include_router(create_web_router(app_ctx))
     api.include_router(create_viewer_router(app_ctx.cfg or {}, logger, logins,
-                                            secure=auth.cookie_secure))
+                                            secure=auth.cookie_secure, diag=diag))
     api.include_router(create_grafana_router(app_ctx, read))
 
     return api

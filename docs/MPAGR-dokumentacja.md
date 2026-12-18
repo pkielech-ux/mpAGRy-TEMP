@@ -1,6 +1,6 @@
 # MPAGR - dokumentacja operacyjna
 
-**Wersja dokumentu:** 1.12 (2026-12-17)  
+**Wersja dokumentu:** 1.13 (2026-12-18)  
 **Dotyczy:** proces `main.py`, API HTTP, konsola web `/ui`, konsola SSH, konsola lokalna  
 **Repozytorium:** `https://git.system.multiplay.pl/di/mpagry`
 
@@ -1197,11 +1197,17 @@ curl -s -X DELETE -H "X-API-Key: $KEY" "$URL/radius/deny?login=klient@example.in
 
 ### Podgląd logowań dla innych działów
 
-Pod adresem `/logowania` jest podstrona tylko do odczytu: próby logowania z powodami rozłączeń, błędne logowania i najczęściej łączący się. Nie ma na niej blokad, karty klienta, przycisków akcji ani reszty konsoli.
+Pod adresem `/logowania` jest podstrona tylko do odczytu: próby logowania z powodami rozłączeń, błędne logowania i najczęściej łączący się. Nie ma na niej blokad, przycisków akcji ani reszty konsoli. Druga zakładka, Diagnostyka, pokazuje skrót o kliencie.
 
 Logowanie kontem domenowym przez LDAP. Sesja i ciasteczko są osobne: konto z tej strony nie ma dostępu do `/ui` ani API, a klucze API i konta konsoli nie otwierają podglądu. Po restarcie MPAGR trzeba zalogować się ponownie. Po 5 błędnych hasłach dla loginu (albo 20 z jednego adresu) w ciągu 5 minut kolejne próby są wstrzymywane, żeby nie zablokować konta w domenie.
 
 Logowania, odmowy, wylogowania i każdy odczyt (z wyszukiwaną frazą) trafiają do `dostepy-logowania.log` w katalogu logów. Haseł dziennik nie zawiera.
+
+#### Zakładka Diagnostyka
+
+Pole przyjmuje IP, login lub MAC (w dowolnym zapisie). Pokazuje tę samą kartę co góra szczegółów klienta w `/ui`: stan, login, adres, czas sesji, router, prędkość, transfer w sesji, sesję i adresy, bez danych abonenta i bez akcji. Login na liście logowań otwiera tę zakładkę dla klienta. Przycisk pod kartą wraca do listy logowań przefiltrowanej po tym kliencie.
+
+Dane pochodzą z pamięci MPAGR, a nie z odczytu na żywo z routera, więc nad kartą jest informacja, ile sekund temu router był czytany. Gdy dane mają ponad 5 minut, ostrzeżenie robi się żółte. Ta sama informacja jest w karcie klienta w `/ui` (pole `cache_age` w odpowiedzi `/diag/client`). Obie strony budują kartę tym samym kodem (`Diagnostics._card_for` i `clientCardHtml`), więc zmiana pola w jednym miejscu pojawia się w drugim. Każde wyszukiwanie trafia do `dostepy-logowania.log`.
 
 ### Adresy MAC i powody rozłączenia
 
